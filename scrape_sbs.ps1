@@ -7,12 +7,14 @@
 #          episode links straight out of the page HTML.
 #   iView: episode lists come from ABC's JSON API (yt-dlp's show extractor broke).
 #   BBC  : yt-dlp enumerates /iplayer/episodes/<id> natively.
+#   ABC Listen: program pages walked via ?page=N; episodes queued
+#          to sbs_queue.txt and saved as MP3 under D:\audio\abc listen\<Program>.
 #   YouTube: queued as-is.
 
-$scriptDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$queueFile    = Join-Path $scriptDir "sbs_queue.txt"
-$bbcQueueFile = Join-Path $scriptDir "bbc_queue.txt"
-$ytdlp        = Join-Path $scriptDir "yt-dlp.exe"
+$scriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
+$queueFile      = Join-Path $scriptDir "sbs_queue.txt"
+$bbcQueueFile   = Join-Path $scriptDir "bbc_queue.txt"
+$ytdlp          = Join-Path $scriptDir "yt-dlp.exe"
 
 if (-not (Test-Path $ytdlp)) {
     Write-Host "ERROR: yt-dlp.exe not found in $scriptDir"
@@ -23,12 +25,12 @@ $sbsUrls = [System.Collections.Generic.List[string]]::new()
 $bbcUrls = [System.Collections.Generic.List[string]]::new()
 
 while ($true) {
-    $url = Read-Host "`nEnter an SBS, iView, BBC or YouTube URL (or press Enter to finish)"
+    $url = Read-Host "`nEnter an SBS, iView, ABC Listen, BBC or YouTube URL (or press Enter to finish)"
     $url = $url.Trim()
     if ($url -eq "") { break }
 
-    $urls  = $null
-    $isBbc = $false
+    $urls    = $null
+    $isBbc   = $false
 
     if ($url -match "sbs\.com\.au") {
         # SBS: scrape episode links (each ends in a numeric ID) from the HTML.
@@ -38,8 +40,11 @@ while ($true) {
         } catch {
             Write-Host "ERROR: Could not fetch page - $_"; continue
         }
-        $m = [regex]::Matches($html, '/ondemand/(?:watch|tv-series|movie)/[^"'']*?/\d{6,}')
+        $m = [regex]::Matches($html, '/ondemand/(?:watch|tv-series|tv-program|movie)/[^"'']*?/\d{6,}')
         $urls = $m | ForEach-Object { "https://www.sbs.com.au" + $_.Value } | Select-Object -Unique
+        # One-off pages (tv-program, movie) only link to themselves; if nothing
+        # was found but the URL itself ends in a video ID, queue it as-is.
+        if (-not $urls -and $url -match "/\d{6,}/?$") { $urls = @($url.TrimEnd('/')) }
     }
     elseif ($url -match "iview\.abc\.net\.au") {
         # iView: enumerate via ABC's own JSON API. (yt-dlp's iView show/series
@@ -91,15 +96,50 @@ while ($true) {
     }
     elseif ($url -match "bbc\.co\.uk") {
         $isBbc = $true
-        # BBC iPlayer: yt-dlp enumerates an /episodes/<id> series page natively
-        # (and a single /episode/<id> just returns itself), so let it do the work.
-        # NOTE: actual download needs a UK IP - extraction works from anywhere but
-        # the media manifests are geo-locked.
-        Write-Host "Expanding BBC iPlayer: $url"
+        # BBC iPlayer. A single /episode/<pid> link is queued directly as its clean
+        # page URL - running yt-dlp on it does a full extraction (~40 s) and prints
+        # the raw bbci.co.uk stream URL, which has no title (vf_... filenames),
+        # routes to misc, and expires. An /episodes/<id> series page is listed
+        # with --flat-playlist (a few seconds), keeping only episode page URLs.
+        # NOTE: actual download needs a UK IP - listing works from anywhere.
         $collected = [System.Collections.Generic.List[string]]::new()
-        $out = & $ytdlp --flat-playlist --no-warnings --print "%(url)s" $url 2>&1
-        $out | ForEach-Object { "$_" } | Where-Object { $_ -match '^https?://' } | ForEach-Object { $collected.Add($_) }
+        if ($url -match "bbc\.co\.uk/iplayer/episode/([a-z0-9]+)") {
+            $collected.Add("https://www.bbc.co.uk/iplayer/episode/$($matches[1])")
+        } else {
+            Write-Host "Expanding BBC iPlayer series: $url"
+            $out = & $ytdlp --flat-playlist --no-warnings --print "%(url)s" $url 2>&1
+            $out | ForEach-Object { "$_" } |
+                Where-Object { $_ -match '^https://www\.bbc\.co\.uk/iplayer/episode/' } |
+                ForEach-Object { $collected.Add($_) }
+        }
         $urls = $collected | Select-Object -Unique
+    }
+    elseif ($url -match "abc\.net\.au/listen/programs/([^/?#]+)") {
+        # ABC Listen (radio/podcast, MP3). yt-dlp downloads single episodes but
+        # cannot list a program, so walk /listen/programs/<prog>?page=N (about 10
+        # new episodes per page) until a page errors (404) or adds nothing.
+        # Not /episodes?page=N: that 308-redirects and PowerShell 5.1 won't follow.
+        $prog = $matches[1]
+        $epRe = "/listen/programs/$([regex]::Escape($prog))/[^/""'\s?#]+/\d{6,}"
+        if ($url -match "$epRe/?(?:[?#]|$)") {
+            $urls = @($url -replace '[?#].*$', '' -replace '/$', '')
+        } else {
+            Write-Host "Listing ABC Listen program: $prog"
+            $seen = [System.Collections.Generic.List[string]]::new()
+            for ($p = 1; $p -le 200; $p++) {
+                try {
+                    $html = (Invoke-WebRequest "https://www.abc.net.au/listen/programs/$($prog)?page=$p" -UseBasicParsing -ErrorAction Stop).Content
+                } catch { break }
+                $new = 0
+                foreach ($mm in [regex]::Matches($html, $epRe)) {
+                    $u = "https://www.abc.net.au" + $mm.Value
+                    if (-not $seen.Contains($u)) { $seen.Add($u); $new++ }
+                }
+                Write-Host "  page $p : $new new"
+                if ($new -eq 0) { break }
+            }
+            $urls = $seen
+        }
     }
     elseif ($url -match "youtube\.com|youtu\.be") {
         # YouTube: nothing to expand - queue as-is (yt-dlp handles videos and
@@ -107,7 +147,7 @@ while ($true) {
         $urls = @($url)
     }
     else {
-        Write-Host "Not an SBS, iView, BBC or YouTube URL - skipping."; continue
+        Write-Host "Not an SBS, iView, ABC Listen, BBC or YouTube URL - skipping."; continue
     }
 
     if (-not $urls -or @($urls).Count -eq 0) {

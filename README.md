@@ -2,7 +2,8 @@
 
 A small set of PowerShell scripts around the **official [yt-dlp](https://github.com/yt-dlp/yt-dlp)**
 that download full episodes (with English subtitles) from **SBS On Demand**, **ABC iView**,
-**BBC iPlayer** and **YouTube** into `.mkv` files, sorted into per-show folders.
+**BBC iPlayer** and **YouTube** into `.mkv` files, sorted into per-show folders. It also
+saves **ABC Listen** radio and podcast episodes as `.mp3`.
 
 It also includes **`sbsfix`, a yt-dlp plugin that makes SBS On Demand work again** on the
 official yt-dlp release.
@@ -71,9 +72,9 @@ SBS now requires a (free) SBS On Demand account, so pass `-u EMAIL -p PASSWORD`
 
 | File | What it does |
 |------|--------------|
-| `download_sbs.ps1` | Main downloader. Works through `sbs_queue.txt` (SBS / iView / YouTube), skips anything already in `downloaded.txt`, retries failures, sorts output into show folders. Drops any WireGuard tunnel first, since SBS/iView are Australia-only. |
+| `download_sbs.ps1` | Main downloader. Works through `sbs_queue.txt` (SBS / iView / ABC Listen / YouTube), skips anything already in `downloaded.txt`, retries failures, sorts output into show folders. Drops any WireGuard tunnel first, since SBS/iView are Australia-only. |
 | `download_bbc.ps1` | BBC downloader. Brings up a UK WireGuard tunnel, **checks you really are on a UK IP**, runs `bbc_queue.txt`, then drops the tunnel. |
-| `scrape_sbs.ps1` | Expands a series/show page into individual episode URLs and appends them to the right queue. Handles SBS series pages (yt-dlp can't), every season of an iView show (via ABC's API), and BBC `/episodes/` pages. |
+| `scrape_sbs.ps1` | Expands a series/show page into individual episode URLs and appends them to the right queue. Handles SBS series pages (yt-dlp can't), every season of an iView show (via ABC's API), every episode of an ABC Listen program, and BBC `/episodes/` pages. |
 | `menu.bat` | Optional one-key menu for all of the above. |
 | `yt-dlp-plugins\sbsfix` | The SBS fix plugin (see above). |
 
@@ -117,6 +118,7 @@ sbstv     = D:\video\sbs\tv        # base folders (first lines of the queue)
 sbsmovies = D:\video\sbs\movies
 iview     = D:\video\iview
 youtube   = D:\video\youtube
+abclisten = D:\audio\abc listen
 default   = D:\video\misc
 bbc       = D:\video\bbc           # (in bbc_queue.txt)
 
@@ -130,7 +132,11 @@ DEST=AUTO                          # back to auto-routing
 - **Geography:** SBS and iView are Australia-only and BBC iPlayer is UK-only. Keep BBC in its own
   queue and never mix them in one run.
 - **SBS series pages** can't be downloaded directly. Use `scrape_sbs.ps1` or paste episode URLs
-  (the ones ending in a number).
+  (the ones ending in a number). One-off programs (`/ondemand/tv-program/...`) and movies can
+  be pasted into the scraper or straight into the queue.
+- **ABC Listen:** paste an episode link to get that episode, or a program link
+  (`https://www.abc.net.au/listen/programs/<name>`) into the scraper to get every episode.
+  Files go to `abc listen\<Program>` as MP3.
 - **iView:** `/show/<name>` alone downloads only the latest season. Use the scraper for all
   seasons, or `/show/<name>/series/2` for a specific one.
 - **BBC:** a wall of "Downloading MPD manifest" lines and a few m3u8 403 warnings are normal.

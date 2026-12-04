@@ -5,19 +5,22 @@
 #   iview     = d:\video\iview
 #   bbc       = d:\video\bbc
 #   youtube   = d:\video\youtube
+#   abclisten = d:\audio\abc listen
 #   default   = d:\video\misc
 # ------------------------------------------------------------------------------
 # -Queue lets you point at a different queue file (default sbs_queue.txt).
 # BBC content needs a UK VPN, so it lives in its own bbc_queue.txt and is run
 # via download_bbc.ps1; the AU sources (SBS/iView) stay in sbs_queue.txt.
+# -BbcRun = called from the VPN wrapper: leave its tunnel up.
 param([string]$Queue, [switch]$BbcRun)
 
-$sbsTvBase    = "D:\video\sbs\tv"
-$sbsMovieBase = "D:\video\sbs\movies"
-$iviewBase    = "D:\video\iview"
-$bbcBase      = "D:\video\bbc"
-$youtubeBase  = "D:\video\youtube"
-$defaultBase  = "D:\video\misc"
+$sbsTvBase     = "D:\video\sbs\tv"
+$sbsMovieBase  = "D:\video\sbs\movies"
+$iviewBase     = "D:\video\iview"
+$bbcBase       = "D:\video\bbc"
+$youtubeBase   = "D:\video\youtube"
+$abcListenBase = "D:\audio\abc listen"
+$defaultBase   = "D:\video\misc"
 
 # --- SBS login (only needed for SBS On Demand; iView/BBC/YouTube need none) ----
 $sbsUser = "YOUR_SBS_EMAIL"
@@ -53,10 +56,17 @@ function Get-AutoDest($url) {
     }
     if ($url -match "iview\.abc\.net\.au") { return $iviewBase }
 
+    # ABC Listen: /listen/programs/<program>/<episode>/<id> -> abc listen\<Program>
+    if ($url -match "abc\.net\.au/listen/programs/([^/?]+)") {
+        $show = (Get-Culture).TextInfo.ToTitleCase($matches[1].Replace('-', ' '))
+        return "$abcListenBase\$show"
+    }
+
     # BBC iPlayer: scraped episode URLs are bare PIDs with no show name, so route
     # all of them to the BBC base; the per-show subfolder is added via the
     # %(series)s output template at download time (see below).
-    if ($url -match "bbc\.co\.uk") { return $bbcBase }
+    # bbci.co.uk = raw stream URLs queued by older scrapes; still BBC.
+    if ($url -match "bbci?\.co\.uk") { return $bbcBase }
 
     if ($url -match "youtube\.com|youtu\.be") { return $youtubeBase }
 
@@ -177,7 +187,7 @@ foreach ($line in Get-Content $queueFile) {
     if ($line -eq "" -or $line.StartsWith("#")) { continue }
 
     # Base-path config lines, e.g.  sbstv = d:\video\sbs\tv
-    if ($line -match "^(sbstv|sbsmovies|iview|bbc|youtube|default)\s*=\s*(.+)$") {
+    if ($line -match "^(sbstv|sbsmovies|iview|bbc|youtube|abclisten|default)\s*=\s*(.+)$") {
         $key = $matches[1].ToLower()
         $val = $matches[2].Trim().TrimEnd('\', '/')
         switch ($key) {
@@ -186,6 +196,7 @@ foreach ($line in Get-Content $queueFile) {
             "iview"     { $iviewBase    = $val }
             "bbc"       { $bbcBase      = $val }
             "youtube"   { $youtubeBase  = $val }
+            "abclisten" { $abcListenBase = $val }
             "default"   { $defaultBase  = $val }
         }
         Write-Host "Base path set: $key -> $val"
@@ -218,10 +229,14 @@ foreach ($line in Get-Content $queueFile) {
     } elseif ($line -match "iview\.abc\.net\.au/(?:video|show/.+?)/([A-Z0-9]+)(?:\?|$)") {
         $id = "abciview $($matches[1])"
         if ($downloaded.Contains($id)) { Write-Host "Skipping (already downloaded): $line"; continue }
+    } elseif ($line -match "abc\.net\.au/listen/.*?/(\d+)(?:\?|$)") {
+        $id = "abc $($matches[1])"
+        if ($downloaded.Contains($id)) { Write-Host "Skipping (already downloaded): $line"; continue }
     }
 
     $isSBS = $line -match "sbs\.com\.au"
-    $isBBC = $line -match "bbc\.co\.uk"
+    $isBBC = $line -match "bbci?\.co\.uk"
+    $isListen = $line -match "abc\.net\.au/listen/"
     # YouTube: cap at 1080p (4K is ~5x the size). YouTube serves each format as
     # one whole file, so --concurrent-fragments does nothing there - but a single
     # connection already runs ~50 MB/s. aria2c multi-connection was tried
@@ -242,7 +257,19 @@ foreach ($line in Get-Content $queueFile) {
     while (-not $success -and $attempt -lt $maxRetries) {
         $attempt++
         if ($attempt -gt 1) { Write-Host "Retry $($attempt - 1) of $($maxRetries - 1)..." }
-        if ($isSBS) {
+        if ($isListen) {
+            # ABC Listen: plain MP3, no subs/remux. Drop the " - ABC listen" title
+            # suffix and any "?" (Windows would swap in a fullwidth one).
+            # Never pass "" as a replacement: PowerShell 5.1 drops empty args to
+            # .exe files, shifting everything after it - hence the \1 groups.
+            & $ytdlp `
+                --download-archive $archive `
+                --retries 5 `
+                --replace-in-metadata "title" "^(.*?)\s*-\s*ABC listen\s*$" "\1" `
+                --replace-in-metadata "title" "\s*:\s*" " - " `
+                --replace-in-metadata "title" "\?+(\s*)" "\1" `
+                -o "$outTmpl" $line
+        } elseif ($isSBS) {
             & $ytdlp -u $sbsUser -p $sbsPass `
                 --download-archive $archive `
                 --write-subs --sub-langs en --convert-subs srt `
