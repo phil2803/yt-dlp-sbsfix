@@ -134,6 +134,9 @@ DEST=AUTO                          # back to auto-routing
 - **SBS series pages** can't be downloaded directly. Use `scrape_sbs.ps1` or paste episode URLs
   (the ones ending in a number). One-off programs (`/ondemand/tv-program/...`) and movies can
   be pasted into the scraper or straight into the queue.
+- **SBS collections** (`/ondemand/collection/<name>`, e.g. the Up series) can be pasted into the
+  scraper. It queues every film and one-off program in the collection, plus every episode of each
+  series in it.
 - **ABC Listen:** paste an episode link to get that episode, or a program link
   (`https://www.abc.net.au/listen/programs/<name>`) into the scraper to get every episode.
   Files go to `abc listen\<Program>` as MP3.

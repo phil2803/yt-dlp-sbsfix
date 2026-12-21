@@ -21,6 +21,46 @@ if (-not (Test-Path $ytdlp)) {
     Read-Host "Press Enter to close"; exit 1
 }
 
+# SBS page -> episode/video links found in its HTML (each ends in a numeric ID).
+function Get-SbsLinks($html) {
+    $m = [regex]::Matches($html, '/ondemand/(?:watch|tv-series|tv-program|movie)/[^"'']*?/\d{6,}')
+    $m | ForEach-Object { "https://www.sbs.com.au" + $_.Value } | Select-Object -Unique
+}
+
+# SBS collection page (/ondemand/collection/<name>) -> the titles on it.
+# The page has no plain links: its title list sits in a packed data block
+# (streamController.enqueue("...")). That block is a flat JSON array where an
+# object such as {"_58":373} means key = item 58, value = item 373. Each title
+# is an object with entityType (MOVIE / TV_PROGRAM / TV_SERIES), slug and,
+# for single videos, mpxMediaID.
+function Get-SbsCollectionTitles($html) {
+    $m = [regex]::Match($html, 'streamController\.enqueue\(("(?:[^"\\]|\\.)*")\)')
+    if (-not $m.Success) { return @() }
+    $text = ('[' + $m.Groups[1].Value + ']' | ConvertFrom-Json)[0]
+    $arr  = $text | ConvertFrom-Json
+    $titles = [System.Collections.Generic.List[object]]::new()
+    $seen = @{}
+    foreach ($o in $arr) {
+        if ($o -isnot [System.Management.Automation.PSCustomObject]) { continue }
+        $d = @{}
+        foreach ($p in $o.PSObject.Properties) {
+            if ($p.Name -notmatch '^_(\d+)$') { continue }
+            $k = $arr[[int]$matches[1]]
+            $v = $p.Value
+            if ($v -is [int] -or $v -is [long]) {
+                if ($v -ge 0 -and $v -lt $arr.Count) { $v = $arr[$v] } else { $v = $null }
+            }
+            if ($k -is [string]) { $d[$k] = $v }
+        }
+        if (-not $d.slug -or -not $d.entityType) { continue }
+        $key = "$($d.entityType)|$($d.slug)"
+        if ($seen[$key]) { continue }
+        $seen[$key] = $true
+        $titles.Add([pscustomobject]@{ Type = "$($d.entityType)"; Title = "$($d.title)"; Slug = "$($d.slug)"; Id = "$($d.mpxMediaID)" })
+    }
+    $titles
+}
+
 $sbsUrls = [System.Collections.Generic.List[string]]::new()
 $bbcUrls = [System.Collections.Generic.List[string]]::new()
 
@@ -40,8 +80,34 @@ while ($true) {
         } catch {
             Write-Host "ERROR: Could not fetch page - $_"; continue
         }
-        $m = [regex]::Matches($html, '/ondemand/(?:watch|tv-series|tv-program|movie)/[^"'']*?/\d{6,}')
-        $urls = $m | ForEach-Object { "https://www.sbs.com.au" + $_.Value } | Select-Object -Unique
+        if ($url -match "/ondemand/collection/") {
+            # Collection = a shelf of titles (films, one-off programs, series).
+            # Films and one-offs are queued directly; each series page is
+            # fetched and its episodes queued, as for a normal series page.
+            $collected = [System.Collections.Generic.List[string]]::new()
+            $titles = @(Get-SbsCollectionTitles $html | Where-Object { $_.Type -notmatch 'COLLECTION' })
+            foreach ($t in $titles) {
+                switch ($t.Type) {
+                    "MOVIE"      { if ($t.Id) { $collected.Add("https://www.sbs.com.au/ondemand/movie/$($t.Slug)/$($t.Id)") } }
+                    "TV_PROGRAM" { if ($t.Id) { $collected.Add("https://www.sbs.com.au/ondemand/tv-program/$($t.Slug)/$($t.Id)") } }
+                    "TV_SERIES"  {
+                        try {
+                            $sh = (Invoke-WebRequest "https://www.sbs.com.au/ondemand/tv-series/$($t.Slug)" -UseBasicParsing -ErrorAction Stop).Content
+                            $eps = @(Get-SbsLinks $sh)
+                            Write-Host "  $($t.Title): $($eps.Count) episode(s)"
+                            $eps | ForEach-Object { $collected.Add($_) }
+                        } catch {
+                            Write-Host "  $($t.Title): could not fetch series page - $_"
+                        }
+                    }
+                }
+            }
+            Write-Host "Collection has $($titles.Count) title(s)"
+            $urls = $collected | Select-Object -Unique
+            if (-not $urls) { Write-Host "No titles found on the collection page (SBS may have changed its layout)."; continue }
+        } else {
+            $urls = Get-SbsLinks $html
+        }
         # One-off pages (tv-program, movie) only link to themselves; if nothing
         # was found but the URL itself ends in a video ID, queue it as-is.
         if (-not $urls -and $url -match "/\d{6,}/?$") { $urls = @($url.TrimEnd('/')) }
