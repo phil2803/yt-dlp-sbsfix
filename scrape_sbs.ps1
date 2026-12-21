@@ -27,7 +27,29 @@ function Get-SbsLinks($html) {
     $m | ForEach-Object { "https://www.sbs.com.au" + $_.Value } | Select-Object -Unique
 }
 
-# SBS collection page (/ondemand/collection/<name>) -> the titles on it.
+# SBS collection (/ondemand/collection/<slug>) -> all its titles, from SBS's
+# catalogue API (the same one the website uses). It returns 50 titles a time;
+# meta.nextCursor is passed back as ?cursor= until there is none left.
+# Returns $null if the API can't be reached, so the caller can fall back to
+# reading the page itself.
+function Get-SbsCollectionTitlesApi($slug) {
+    $titles = [System.Collections.Generic.List[object]]::new()
+    $api = "https://catalogue.pr.sbsod.com/collections/$slug"
+    $cursor = $null
+    for ($page = 1; $page -le 100; $page++) {
+        $u = $api
+        if ($cursor) { $u = "$api" + "?cursor=" + [uri]::EscapeDataString($cursor) }
+        try { $d = Invoke-RestMethod $u -ErrorAction Stop } catch { if ($page -eq 1) { return $null } else { break } }
+        foreach ($it in $d.items) {
+            $titles.Add([pscustomobject]@{ Type = "$($it.entityType)"; Title = "$($it.title)"; Slug = "$($it.slug)"; Id = "$($it.mpxMediaID)" })
+        }
+        $cursor = $d.meta.nextCursor
+        if (-not $cursor) { break }
+    }
+    $titles
+}
+
+# Fallback: read the titles from the collection page itself (only the first 50).
 # The page has no plain links: its title list sits in a packed data block
 # (streamController.enqueue("...")). That block is a flat JSON array where an
 # object such as {"_58":373} means key = item 58, value = item 373. Each title
@@ -85,7 +107,18 @@ while ($true) {
             # Films and one-offs are queued directly; each series page is
             # fetched and its episodes queued, as for a normal series page.
             $collected = [System.Collections.Generic.List[string]]::new()
-            $titles = @(Get-SbsCollectionTitles $html | Where-Object { $_.Type -notmatch 'COLLECTION' })
+            $slug = ($url -replace '[?#].*$', '' -replace '/$', '') -replace '^.*/collection/', ''
+            $all = Get-SbsCollectionTitlesApi $slug
+            if ($null -eq $all) {
+                Write-Host "  (SBS catalogue API unavailable - reading the page instead, first 50 titles only)"
+                $all = Get-SbsCollectionTitles $html
+            }
+            # Collections of collections (e.g. browse-by-collection) are skipped:
+            # paste the individual collection link instead.
+            $titles = @($all | Where-Object { $_.Type -in 'MOVIE', 'TV_PROGRAM', 'TV_SERIES' })
+            if ($titles.Count -eq 0 -and @($all).Count -gt 0) {
+                Write-Host "This page lists other collections, not shows. Paste one of those collection links instead."; continue
+            }
             foreach ($t in $titles) {
                 switch ($t.Type) {
                     "MOVIE"      { if ($t.Id) { $collected.Add("https://www.sbs.com.au/ondemand/movie/$($t.Slug)/$($t.Id)") } }
