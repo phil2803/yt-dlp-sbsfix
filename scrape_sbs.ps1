@@ -241,9 +241,26 @@ while ($true) {
         }
     }
     elseif ($url -match "youtube\.com|youtu\.be") {
-        # YouTube: nothing to expand - queue as-is (yt-dlp handles videos and
-        # playlists itself; download_sbs.ps1 routes it to the youtube folder).
-        $urls = @($url)
+        # YouTube: a single video is queued as-is. A channel or playlist is
+        # listed with yt-dlp --flat-playlist (quick, no downloading) and each
+        # video queued on its own line, so the list can be checked and trimmed
+        # before downloading. A bare channel link (@name) gets /videos added
+        # so only its normal videos are listed (not Shorts or live streams).
+        if ($url -match "youtube\.com/(watch\?|shorts/[A-Za-z0-9_-]+|live/[A-Za-z0-9_-]+)|youtu\.be/") {
+            $urls = @($url)
+        } else {
+            $listUrl = $url -replace '[?#].*$', '' -replace '/$', ''
+            if ($url -match "[?&]list=") { $listUrl = $url }
+            if ($listUrl -match "youtube\.com/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)$") { $listUrl += "/videos" }
+            Write-Host "Listing YouTube videos: $listUrl"
+            $out = & $ytdlp --flat-playlist --no-warnings --print "%(url)s" $listUrl 2>&1
+            $urls = @($out | ForEach-Object { "$_" } |
+                Where-Object { $_ -match '^https://www\.youtube\.com/(watch\?v=|shorts/)' } | Select-Object -Unique)
+            if ($urls.Count -eq 0) {
+                Write-Host "  Could not list the videos - queueing the link as-is (yt-dlp will download them all)."
+                $urls = @($url)
+            }
+        }
     }
     else {
         Write-Host "Not an SBS, iView, ABC Listen, BBC or YouTube URL - skipping."; continue

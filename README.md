@@ -143,7 +143,9 @@ DEST=AUTO                          # back to auto-routing
 - **iView:** `/show/<name>` alone downloads only the latest season. Use the scraper for all
   seasons, or `/show/<name>/series/2` for a specific one.
 - **BBC:** a wall of "Downloading MPD manifest" lines and a few m3u8 403 warnings are normal.
-- YouTube is capped at 1080p.
+- YouTube is capped at 1080p. Paste a channel (`https://www.youtube.com/@name`) or playlist link
+  into the scraper to queue each video on its own line, so you can check and trim the list before
+  downloading. A channel link lists its normal videos only (not Shorts or live streams).
 - DRM services (Netflix, Stan, Disney+, Prime) won't work.
 - Re-running is safe. To force a re-download, remove the item's line from `downloaded.txt`.
 
