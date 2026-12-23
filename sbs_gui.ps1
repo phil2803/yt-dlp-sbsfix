@@ -5,6 +5,7 @@
 # same scripts the menu uses, run hidden in the background:
 #   scrape_sbs.ps1    turns a series, collection, program or channel into episodes
 #   list_sbs.ps1      reads what's new on SBS
+#   list_iview.ps1    reads what's new on iView
 #   download_sbs.ps1  downloads the queue (sbs_queue.txt)
 # BBC needs a UK VPN, so it stays in the menu.
 #
@@ -30,6 +31,7 @@ $pickFile  = Join-Path $scriptDir "sbs_gui_pick_$PID.tmp"
 $namesFile = Join-Path $scriptDir "sbs_gui_names.txt"
 $archive   = Join-Path $scriptDir "downloaded.txt"
 $cacheFile = Join-Path $scriptDir "sbs_cache.json"
+$iviewFile = Join-Path $scriptDir "iview_cache.json"
 $loginFile = Join-Path $scriptDir "sbs_login.xml"
 $utf8      = New-Object Text.UTF8Encoding $false
 $ansi      = [Text.Encoding]::Default      # what Get-Content / Add-Content use for the queue
@@ -116,11 +118,17 @@ function Read-Lines($path, $encoding = $utf8) {
     <TabControl x:Name="Tabs" Background="White">
       <TabItem x:Name="NewTab" Header="_What's new" Padding="14,5">
         <DockPanel Margin="10">
-          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+          <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,2">
             <Label Content="_Find:" Target="{Binding ElementName=FindBox}" Padding="0,5,8,5"/>
-            <TextBox x:Name="FindBox" Width="220" AutomationProperties.Name="Find"/>
-            <Label Content="Add_ed:" Target="{Binding ElementName=PeriodBox}" Padding="16,5,8,5"/>
-            <ComboBox x:Name="PeriodBox" Width="140" VerticalContentAlignment="Center" AutomationProperties.Name="Added">
+            <TextBox x:Name="FindBox" Width="200" Margin="0,0,16,6" AutomationProperties.Name="Find"/>
+            <Label Content="_Site:" Target="{Binding ElementName=SiteBox}" Padding="0,5,8,5"/>
+            <ComboBox x:Name="SiteBox" Width="130" Margin="0,0,16,6" VerticalContentAlignment="Center" AutomationProperties.Name="Site">
+              <ComboBoxItem Content="SBS and iView" Tag="" IsSelected="True"/>
+              <ComboBoxItem Content="SBS" Tag="SBS"/>
+              <ComboBoxItem Content="iView" Tag="iView"/>
+            </ComboBox>
+            <Label Content="Add_ed:" Target="{Binding ElementName=PeriodBox}" Padding="0,5,8,5"/>
+            <ComboBox x:Name="PeriodBox" Width="130" Margin="0,0,16,6" VerticalContentAlignment="Center" AutomationProperties.Name="Added">
               <ComboBoxItem Content="Last 2 days" Tag="2"/>
               <ComboBoxItem Content="Last week" Tag="7" IsSelected="True"/>
               <ComboBoxItem Content="Last month" Tag="31"/>
@@ -129,24 +137,34 @@ function Read-Lines($path, $encoding = $utf8) {
               <ComboBoxItem Content="Any date" Tag="0"/>
               <ComboBoxItem Content="Coming up" Tag="-1"/>
             </ComboBox>
-            <CheckBox x:Name="OlderBox" IsChecked="False" Margin="16,0,0,0" VerticalAlignment="Center"
-              Content="Also show _older series SBS lists as recently added"
-              ToolTip="Often a new season. SBS only gives the date the series first appeared."/>
-          </DockPanel>
+            <CheckBox x:Name="OlderBox" IsChecked="False" Margin="0,0,0,6" VerticalAlignment="Center"
+              Content="Also show _older SBS series"
+              ToolTip="Series SBS lists as recently added, often for a new season. SBS only gives the date the series first appeared."/>
+          </WrapPanel>
           <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
             <Button x:Name="NewAddButton" Content="Add _ticked to queue"/>
             <Button x:Name="NewOpenButton" Content="Open _in browser"/>
-            <Button x:Name="RefreshButton" Content="_Refresh from SBS (F5)"/>
+            <Button x:Name="RefreshButton" Content="_Refresh (F5)"/>
             <TextBlock x:Name="NewCount" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="#5A6068" TextTrimming="CharacterEllipsis"/>
           </DockPanel>
           <DataGrid x:Name="NewGrid" AutomationProperties.Name="New titles">
             <DataGrid.Columns>
               <DataGridTemplateColumn Width="44" CellTemplate="{StaticResource TickBox}" SortMemberPath="Tick"/>
               <DataGridTextColumn Header="Added" Width="110" Binding="{Binding Date, StringFormat='d MMM yyyy'}" SortMemberPath="Date"/>
-              <DataGridTextColumn Header="Title" Width="*" Binding="{Binding Title}"/>
-              <DataGridTextColumn Header="Type" Width="90" Binding="{Binding Kind}"/>
-              <DataGridTextColumn Header="Year" Width="64" Binding="{Binding Year}"/>
-              <DataGridTextColumn Header="Note" Width="140" Binding="{Binding Note}"/>
+              <DataGridTextColumn Header="Title" Width="3*" MinWidth="140" Binding="{Binding Title}"/>
+              <DataGridTextColumn Header="Site" Width="58" Binding="{Binding Site}"/>
+              <DataGridTextColumn Header="Type" Width="84" Binding="{Binding Kind}"/>
+              <DataGridTextColumn Header="Year" Width="56" Binding="{Binding Year}"/>
+              <DataGridTextColumn Header="Note" Width="2*" MinWidth="130" Binding="{Binding Note}">
+                <DataGridTextColumn.ElementStyle>
+                  <Style TargetType="TextBlock">
+                    <Setter Property="Margin" Value="2,0"/>
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                    <Setter Property="ToolTip" Value="{Binding Note}"/>
+                    <Style.Triggers><DataTrigger Binding="{Binding Note}" Value=""><Setter Property="ToolTip" Value="{x:Null}"/></DataTrigger></Style.Triggers>
+                  </Style>
+                </DataGridTextColumn.ElementStyle>
+              </DataGridTextColumn>
             </DataGrid.Columns>
           </DataGrid>
         </DockPanel>
@@ -259,7 +277,7 @@ foreach ($n in $xaml.SelectNodes("//*[@*[local-name()='Name' and namespace-uri()
 
 # ---------------------------------------------------------------- shared state
 $newTable = New-Object Data.DataTable
-foreach ($c in @(@('Tick', [bool]), @('Date', [datetime]), @('Title', [string]), @('Kind', [string]), @('Year', [string]), @('Note', [string]), @('Link', [string]))) { [void]$newTable.Columns.Add($c[0], $c[1]) }
+foreach ($c in @(@('Tick', [bool]), @('Date', [datetime]), @('Title', [string]), @('Kind', [string]), @('Year', [string]), @('Note', [string]), @('Link', [string]), @('Site', [string]))) { [void]$newTable.Columns.Add($c[0], $c[1]) }
 $pickTable = New-Object Data.DataTable
 foreach ($c in @(@('Tick', [bool]), @('Title', [string]), @('Note', [string]), @('Link', [string]))) { [void]$pickTable.Columns.Add($c[0], $c[1]) }
 # Pre = the comment / folder / DEST lines that sit above this link in the file.
@@ -873,7 +891,9 @@ function Update-NewFilter {
     $up = $days -lt 0
     $now = (Get-Date).ToString('MM/dd/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     $parts += "Date $(if ($up) { '>' } else { '<=' }) #$now#"
-    $ui.OlderBox.IsEnabled = -not $up
+    $site = [string]$ui.SiteBox.SelectedItem.Tag
+    if ($site) { $parts += "Site = '$site'" }
+    $ui.OlderBox.IsEnabled = -not $up -and $site -ne 'iView'
     if ($up -ne $script:showingUp) {                  # soonest first, or newest first
         $script:showingUp = $up
         foreach ($c in $ui.NewGrid.Columns) { $c.SortDirection = $null }
@@ -883,7 +903,7 @@ function Update-NewFilter {
     if ($days -gt 0) {
         $since = (Get-Date).Date.AddDays(-$days).ToString('MM/dd/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         $p = "Date >= #$since#"
-        if ($ui.OlderBox.IsChecked) { $p = "($p OR (Note = 'Recently added' AND Kind = 'Series'))" }
+        if ($ui.OlderBox.IsChecked -and $site -ne 'iView') { $p = "($p OR (Note = 'Recently added' AND Kind = 'Series'))" }
         $parts += $p
     }
     $newTable.DefaultView.RowFilter = $parts -join ' AND '
@@ -900,24 +920,37 @@ function Update-Upcoming {
     if ($started) { Update-NewFilter }
 }
 function Update-NewCount {
-    if (-not $newTable.Rows.Count) { $ui.NewCount.Text = 'No list yet. Press Refresh; it takes a minute or two.'; return }
-    $ui.NewCount.Text = "$($newTable.DefaultView.Count) $(if ($script:showingUp) { 'coming up' } else { 'shown' }), $(@(Get-Ticked $newTable).Count) ticked. Read from SBS $((Get-Item -LiteralPath $cacheFile).LastWriteTime.ToString('d MMM h:mm tt'))"
+    $site = [string]$ui.SiteBox.SelectedItem.Tag; $when = @(); $none = @()
+    foreach ($c in @(@('SBS', $cacheFile), @('iView', $iviewFile))) {
+        if ($site -and $site -ne $c[0]) { continue }
+        if ($damaged[$c[0]]) { $when += "the saved $($c[0]) list is damaged, press Refresh" }
+        elseif (Test-Path -LiteralPath $c[1]) { $when += "$($c[0]) read $((Get-Item -LiteralPath $c[1]).LastWriteTime.ToString('d MMM h:mm tt'))" }
+        else { $none += $c[0] }
+    }
+    if (-not $when.Count) { $ui.NewCount.Text = 'No list yet. Press Refresh; it takes a few minutes the first time.'; return }
+    if ($none.Count) { $when += "$($none -join ' and ') not read yet, press Refresh" }
+    $ui.NewCount.Text = "$($newTable.DefaultView.Count) $(if ($script:showingUp) { 'coming up' } else { 'shown' }), $(@(Get-Ticked $newTable).Count) ticked. $($when -join '; ')"
+    $ui.NewCount.Text = $ui.NewCount.Text -replace '\. the saved', '. The saved'
 }
+$damaged = @{}                                     # site -> $true if its saved list can't be read
 function Read-NewTitles {
-    if (-not (Test-Path -LiteralPath $cacheFile)) { Update-NewCount; return }
-    try { $items = @([IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json | ForEach-Object { $_ }) }
-    catch { $ui.NewCount.Text = 'The saved list is damaged. Press Refresh to read SBS again.'; return }
     $now = Get-Date
+    $ticked = @{}; foreach ($l in @(Get-Ticked $newTable)) { $ticked[$l] = $true }
     $newTable.BeginLoadData()
-    $newTable.Rows.Clear(); $upcoming.Clear()
-    foreach ($t in $items) {
-        $start = $t.Start
-        if ($start -isnot [datetime]) { $start = [datetime]::Parse($start, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
-        $start = $start.ToLocalTime()
-        $soon = $start -gt $now                       # listed, but not available yet
-        $note = if ($soon) { "Starts $($start.ToString('h:mm tt'))" } elseif ($t.Recent) { 'Recently added' } else { '' }
-        $row = $newTable.Rows.Add($false, $start, $t.Title, $t.Kind, "$($t.Year)", $note, $t.Link)
-        if ($soon) { $upcoming[$t.Link] = $row }
+    $newTable.Rows.Clear(); $upcoming.Clear(); $damaged.Clear()
+    foreach ($c in @(@('SBS', $cacheFile), @('iView', $iviewFile))) {
+        if (-not (Test-Path -LiteralPath $c[1])) { continue }
+        try { $items = @([IO.File]::ReadAllText($c[1]) | ConvertFrom-Json | ForEach-Object { $_ }) }
+        catch { $damaged[$c[0]] = $true; continue }
+        foreach ($t in $items) {
+            $start = $t.Start
+            if ($start -isnot [datetime]) { $start = [datetime]::Parse($start, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
+            $start = $start.ToLocalTime()
+            $soon = $start -gt $now                   # listed, but not available yet
+            $note = if ($soon) { "Starts $($start.ToString('h:mm tt'))" } elseif ($t.Note) { $t.Note } elseif ($t.Recent) { 'Recently added' } else { '' }
+            $row = $newTable.Rows.Add([bool]$ticked[$t.Link], $start, $t.Title, $t.Kind, "$($t.Year)", $note, $t.Link, $c[0])
+            if ($soon) { $upcoming[$t.Link] = $row }
+        }
     }
     $newTable.EndLoadData()
     Update-NewFilter
@@ -927,38 +960,65 @@ function Confirm-Refresh($when) {
     $a = [Windows.MessageBox]::Show($window, "The list was read from SBS at $($when.ToString('h:mm tt')).`n`nReading it again sends SBS about 600 requests, and it can block you for a few hours if that happens too often. Read it again now?", 'SBS downloader', 'YesNo', 'Question', 'No')
     return ($a -eq 'Yes')
 }
-# list_sbs.ps1 prints "PROGRESS round done total" as it goes.
-function Show-Refresh([int]$round, [int]$done, [int]$total) {
+# list_sbs.ps1 and list_iview.ps1 print "PROGRESS round done total" as they go.
+function Show-Refresh([string]$site, [int]$round, [int]$done, [int]$total) {
     $ui.BusyBar.IsIndeterminate = $false
     $ui.BusyBar.Value = 100 * $done / [Math]::Max($total, 1)
     # Leave a download's line alone, and give any other message time to be read.
     if ($script:download) { return }
-    if ($ui.StatusText.Text -notlike 'Reading SBS*' -and ((Get-Date) - $script:statusAt).TotalSeconds -lt 6) { return }
-    Set-Status "Reading SBS collections, round $round of 3: $done of $total"
+    if ($ui.StatusText.Text -notlike 'Reading *' -and ((Get-Date) - $script:statusAt).TotalSeconds -lt 6) { return }
+    if ($site -eq 'SBS') { Set-Status "Reading SBS collections, round $round of 3: $done of $total" }
+    elseif ($round -lt 3) { Set-Status "Reading iView's lists: $done of $total" }
+    else { Set-Status "Reading iView's dates: $done of $total" }
 }
+# Reads the site chosen in the list. iView goes first because it is quick after the
+# first time. With both chosen, an SBS list under 3 hours old is left as it is.
 function Start-Refresh {
     if ($script:refreshing) { return }
-    if ($newTable.Rows.Count -and (Test-Path -LiteralPath $cacheFile)) {
-        $when = (Get-Item -LiteralPath $cacheFile).LastWriteTime
-        if (((Get-Date) - $when).TotalHours -lt 3 -and -not (Confirm-Refresh $when)) { return }
+    $site = [string]$ui.SiteBox.SelectedItem.Tag
+    $todo = @(if ($site -ne 'SBS') { 'iView' }); $script:refreshDid = @()
+    if ($site -ne 'iView') {
+        $when = if (-not $damaged['SBS'] -and (Test-Path -LiteralPath $cacheFile)) { (Get-Item -LiteralPath $cacheFile).LastWriteTime }
+        $fresh = $when -and ((Get-Date) - $when).TotalHours -lt 3
+        if ($fresh -and $site) { if (Confirm-Refresh $when) { $todo += 'SBS' } }
+        elseif ($fresh) { $script:refreshDid = @("SBS was read at $($when.ToString('h:mm tt')), so it was left alone; choose SBS under Site to read it again.") }
+        else { $todo += 'SBS' }
     }
-    $script:refreshing = $true; $script:refreshSaid = @()
-    $script:refreshFrom = Get-Date
-    Set-Status 'Reading SBS (a minute or two)...'
-    [void](Start-Script 'list_sbs.ps1' @('-Days', '0', '-NoOpen', '-Refresh', '-CacheOnly') @{} {
-        param($line)
-        if ($line -match '^PROGRESS (\d+) (\d+) (\d+)$') { Show-Refresh $matches[1] $matches[2] $matches[3]; return }
-        Add-Log $line; $script:refreshSaid += $line
-    } {
-        param($code)
+    if (-not $todo.Count) { return }
+    $script:refreshing = $true; $script:refreshTodo = $todo
+    Start-NextRefresh
+}
+function Start-NextRefresh {
+    if (-not $script:refreshTodo.Count) {
         $script:refreshing = $false
-        if ($code -eq 0 -and (Test-Path -LiteralPath $cacheFile) -and (Get-Item -LiteralPath $cacheFile).LastWriteTime -ge $script:refreshFrom.AddSeconds(-2)) {
-            Read-NewTitles
-            Set-Status "Read $($newTable.Rows.Count - $upcoming.Count) titles from SBS, and $($upcoming.Count) coming up."
-        } elseif ($script:refreshSaid -match 'refusing requests') {
-            Set-Status 'SBS is refusing requests for now, usually because too many were sent. Try again in a few hours. The old list is kept.'
-        } else { Set-Status 'SBS could not be read completely, so the old list is kept. The log on the Queue tab has the details.' }
-    })
+        Update-Buttons
+        Set-Status ($script:refreshDid -join ' ')
+        return
+    }
+    $script:refreshSite = $script:refreshTodo[0]; $script:refreshTodo = @($script:refreshTodo | Select-Object -Skip 1)
+    $script:refreshSaid = @(); $script:refreshFrom = Get-Date
+    $ui.BusyBar.IsIndeterminate = $true
+    if (-not $script:download) { Set-Status "Reading $($script:refreshSite)..." }
+    $run = if ($script:refreshSite -eq 'SBS') { 'list_sbs.ps1', @('-Days', '0', '-NoOpen', '-Refresh', '-CacheOnly') } else { 'list_iview.ps1', @() }
+    try {
+        [void](Start-Script $run[0] $run[1] @{} {
+            param($line)
+            if ($line -match '^PROGRESS (\d+) (\d+) (\d+)$') { Show-Refresh $script:refreshSite $matches[1] $matches[2] $matches[3]; return }
+            Add-Log $line; $script:refreshSaid += $line
+        } { param($code) Complete-Refresh $code })
+    } catch { Complete-Refresh 1 }
+}
+function Complete-Refresh($code) {
+    $site = $script:refreshSite; $file = if ($site -eq 'SBS') { $cacheFile } else { $iviewFile }
+    if ($code -eq 0 -and (Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).LastWriteTime -ge $script:refreshFrom.AddSeconds(-2)) {
+        Read-NewTitles
+        $n = @($newTable.Rows | Where-Object { $_.Site -eq $site }).Count
+        $up = @($newTable.Rows | Where-Object { $_.Site -eq $site -and $upcoming[$_.Link] }).Count
+        $script:refreshDid += "Read $($n - $up) titles from $site$(if ($up) { ", and $up coming up" })."
+    } elseif ($script:refreshSaid -match 'refusing requests') {
+        $script:refreshDid += "$site is refusing requests for now, usually because too many were sent. Try again in a few hours. The old list is kept."
+    } else { $script:refreshDid += "$site could not be read completely, so the old list is kept. The log on the Queue tab has the details." }
+    Start-NextRefresh
 }
 
 # ---------------------------------------------------------------- settings
@@ -1047,6 +1107,7 @@ $ui.LinkBox.Add_KeyDown({ if ($_.Key -eq 'Return') { Add-FromBox; $_.Handled = $
 
 $ui.FindBox.Add_TextChanged({ Update-NewFilter })
 $ui.PeriodBox.Add_SelectionChanged({ Update-NewFilter })
+$ui.SiteBox.Add_SelectionChanged({ Update-NewFilter })
 $ui.OlderBox.Add_Click({ Update-NewFilter })
 $ui.RefreshButton.Add_Click({ Start-Refresh })
 $ui.NewAddButton.Add_Click({

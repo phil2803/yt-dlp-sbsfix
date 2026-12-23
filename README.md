@@ -105,9 +105,13 @@ you can switch between the two.
 - **Add shows:** drag a link from your browser onto the window, or copy it and press Ctrl+V.
   A film or single episode goes straight into the queue. A series, collection, program,
   playlist or channel opens a list, so you can tick the episodes you want.
-- **What's new:** search, tick and add recent SBS titles. Choose *Coming up* to see what SBS has
-  announced; a film added early waits in the queue until it is available. F5 reads SBS again
-  (a minute or two).
+- **What's new:** search, tick and add recent SBS and iView titles, or choose one site. Choose
+  *Coming up* to see what SBS has announced; a film added early waits in the queue until it is
+  available. F5 reads the chosen site again (a minute or two each the first time; iView is
+  quicker after that). With both chosen, an SBS list under 3 hours old is left alone.
+- **iView dates:** a series shows the date of its newest episode, and ticking it lists that
+  season. Paste the show's link to get every season. Daily news programs, trailers, live streams
+  and titles only in the children's or education sections are left out.
 - **Queue:** Start, Stop, reorder and remove, even while it is downloading. Stop, then Start,
   carries on where it left off, and the bar shows how far each unfinished item got.
 - **Settings:** output folders, and your SBS login if it isn't already in `download_sbs.ps1`.
@@ -132,6 +136,7 @@ This also fixes videos coming out short after a download was cut off and restart
 | `download_bbc.ps1` | BBC downloader. Brings up a UK WireGuard tunnel, **checks you really are on a UK IP**, runs `bbc_queue.txt`, then drops the tunnel. |
 | `scrape_sbs.ps1` | Expands a series/show page into individual episode URLs and appends them to the right queue. Handles SBS series pages (yt-dlp can't), every season of an iView show (via ABC's API), every episode of an ABC Listen program, and BBC `/episodes/` pages. |
 | `list_sbs.ps1` | Lists what's new on SBS On Demand, with dates and links, for the period you choose. |
+| `list_iview.ps1` | Reads what's new on ABC iView for the window version. |
 | `sbs_gui.bat`, `sbs_gui.ps1`, `sbs_gui.ico` | The window version (see above). |
 | `menu.bat` | Optional one-key menu for all of the above. |
 | `yt-dlp-plugins\sbsfix` | The SBS fix plugin (see above). |
