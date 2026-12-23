@@ -12,7 +12,11 @@
 # BBC content needs a UK VPN, so it lives in its own bbc_queue.txt and is run
 # via download_bbc.ps1; the AU sources (SBS/iView) stay in sbs_queue.txt.
 # -BbcRun = called from the VPN wrapper: leave its tunnel up.
-param([string]$Queue, [switch]$BbcRun)
+# -NoPause = finish without "Press Enter to close" (used by sbs_gui.ps1).
+param([string]$Queue, [switch]$BbcRun, [switch]$NoPause)
+
+function Wait-Close { if (-not $NoPause) { Read-Host "Press Enter to close" } }
+if ($NoPause) { try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {} }
 
 $sbsTvBase     = "D:\video\sbs\tv"
 $sbsMovieBase  = "D:\video\sbs\movies"
@@ -25,6 +29,8 @@ $defaultBase   = "D:\video\misc"
 # --- SBS login (only needed for SBS On Demand; iView/BBC/YouTube need none) ----
 $sbsUser = "YOUR_SBS_EMAIL"
 $sbsPass = "YOUR_SBS_PASSWORD"
+# sbs_gui.ps1 passes its saved login this way instead.
+if ($env:SBS_GUI_USER) { $sbsUser = $env:SBS_GUI_USER; $sbsPass = $env:SBS_GUI_PASS }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ($Queue) {
@@ -36,6 +42,30 @@ $ytdlp     = Join-Path $scriptDir "yt-dlp.exe"
 $archive   = "$scriptDir\downloaded.txt"
 $dest      = $null   # $null = auto-detect per URL
 $maxRetries = 3
+$common = @()
+if ($NoPause) { $common = @('--encoding', 'utf-8') }   # sbs_gui.ps1 reads the output as UTF-8
+
+# If a run is cut off (window closed, Stop pressed), yt-dlp mishandles the loose
+# pieces it left: a half-finished one (...part-Frag12.part) can end in "Data must
+# be padded to 16 byte boundary", and a finished one (...part-Frag12) is left out,
+# so the video comes out short with no error. Both are removed and fetched again.
+# What was already joined (the .part file) is kept, so little is repeated.
+# yt-dlp holds the .part file open while it works, so a video that another run is
+# downloading at the moment is left alone.
+function Remove-LoosePieces($folder) {
+    $busy = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue)) {
+        if ($f.Name -notmatch '^(.+\.part)-Frag\d+(\.part)?$') { continue }
+        $main = Join-Path $folder $matches[1]
+        if (-not $busy.ContainsKey($main)) {
+            $busy[$main] = $false
+            if (Test-Path -LiteralPath $main) {
+                try { [IO.File]::Open($main, 'Open', 'ReadWrite', 'None').Close() } catch { $busy[$main] = $true }
+            }
+        }
+        if (-not $busy[$main]) { Remove-Item -LiteralPath $f.FullName -ErrorAction SilentlyContinue }
+    }
+}
 # YouTube's JS challenge is solved automatically by deno.exe sitting in this
 # folder (yt-dlp auto-detects and enables Deno). Without it, some YouTube
 # formats go missing and yt-dlp warns that the no-runtime path is deprecated.
@@ -174,8 +204,8 @@ function Ensure-VpnOff {
 
 if (-not $BbcRun) { Ensure-VpnOff }
 
-if (-not (Test-Path $ytdlp))     { Write-Host "ERROR: yt-dlp.exe not found in $scriptDir"; Read-Host "Press Enter to close"; exit 1 }
-if (-not (Test-Path $queueFile)) { Write-Host "ERROR: sbs_queue.txt not found in $scriptDir"; Read-Host "Press Enter to close"; exit 1 }
+if (-not (Test-Path $ytdlp))     { Write-Host "ERROR: yt-dlp.exe not found in $scriptDir"; Wait-Close; exit 1 }
+if (-not (Test-Path $queueFile)) { Write-Host "ERROR: sbs_queue.txt not found in $scriptDir"; Wait-Close; exit 1 }
 
 $downloaded = [System.Collections.Generic.HashSet[string]]::new()
 if (Test-Path $archive) {
@@ -257,12 +287,13 @@ foreach ($line in Get-Content $queueFile) {
     while (-not $success -and $attempt -lt $maxRetries) {
         $attempt++
         if ($attempt -gt 1) { Write-Host "Retry $($attempt - 1) of $($maxRetries - 1)..." }
+        Remove-LoosePieces $effectiveDest
         if ($isListen) {
             # ABC Listen: plain MP3, no subs/remux. Drop the " - ABC listen" title
             # suffix and any "?" (Windows would swap in a fullwidth one).
             # Never pass "" as a replacement: PowerShell 5.1 drops empty args to
             # .exe files, shifting everything after it - hence the \1 groups.
-            & $ytdlp `
+            & $ytdlp @common `
                 --download-archive $archive `
                 --retries 5 `
                 --replace-in-metadata "title" "^(.*?)\s*-\s*ABC listen\s*$" "\1" `
@@ -270,7 +301,7 @@ foreach ($line in Get-Content $queueFile) {
                 --replace-in-metadata "title" "\?+(\s*)" "\1" `
                 -o "$outTmpl" $line
         } elseif ($isSBS) {
-            & $ytdlp -u $sbsUser -p $sbsPass `
+            & $ytdlp @common -u $sbsUser -p $sbsPass `
                 --download-archive $archive `
                 --write-subs --sub-langs en --convert-subs srt `
                 --merge-output-format mkv --remux-video mkv `
@@ -278,7 +309,7 @@ foreach ($line in Get-Content $queueFile) {
                 --replace-in-metadata "title,series" "\s*:\s*" " - " `
                 -o "$outTmpl" $line
         } else {
-            & $ytdlp @ytArgs `
+            & $ytdlp @common @ytArgs `
                 --download-archive $archive `
                 --write-subs --sub-langs en --convert-subs srt `
                 --merge-output-format mkv --remux-video mkv `
@@ -301,4 +332,4 @@ Sort-IntoShowFolders -Base $iviewBase
 Sort-IntoShowFolders -Base $defaultBase
 
 Write-Host "`nAll done."
-Read-Host "Press Enter to close"
+Wait-Close

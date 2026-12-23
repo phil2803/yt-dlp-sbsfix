@@ -11,6 +11,14 @@
 #          to sbs_queue.txt and saved as MP3 under D:\audio\abc listen\<Program>.
 #   YouTube: queued as-is.
 
+# -Url <link> -OutFile <file> = expand that one link, write the links found to
+# the file, ask nothing and leave the queues alone (used by sbs_gui.ps1).
+# Each line is the link, then a tab and the title where the site gives one.
+param([string]$Url, [string]$OutFile)
+$askFor = $Url; $single = [bool]$Url; $asked = $false
+$names = @{}                                     # link -> title
+if ($single) { $ProgressPreference = 'SilentlyContinue'; try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {} }
+
 $scriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $queueFile      = Join-Path $scriptDir "sbs_queue.txt"
 $bbcQueueFile   = Join-Path $scriptDir "bbc_queue.txt"
@@ -18,7 +26,8 @@ $ytdlp          = Join-Path $scriptDir "yt-dlp.exe"
 
 if (-not (Test-Path $ytdlp)) {
     Write-Host "ERROR: yt-dlp.exe not found in $scriptDir"
-    Read-Host "Press Enter to close"; exit 1
+    if (-not $single) { Read-Host "Press Enter to close" }
+    exit 1
 }
 
 # SBS page -> episode/video links found in its HTML (each ends in a numeric ID).
@@ -87,7 +96,10 @@ $sbsUrls = [System.Collections.Generic.List[string]]::new()
 $bbcUrls = [System.Collections.Generic.List[string]]::new()
 
 while ($true) {
-    $url = Read-Host "`nEnter an SBS, iView, ABC Listen, BBC or YouTube URL (or press Enter to finish)"
+    if ($single) {
+        if ($asked) { break }
+        $asked = $true; $url = $askFor
+    } else { $url = Read-Host "`nEnter an SBS, iView, ABC Listen, BBC or YouTube URL (or press Enter to finish)" }
     $url = $url.Trim()
     if ($url -eq "") { break }
 
@@ -121,8 +133,8 @@ while ($true) {
             }
             foreach ($t in $titles) {
                 switch ($t.Type) {
-                    "MOVIE"      { if ($t.Id) { $collected.Add("https://www.sbs.com.au/ondemand/movie/$($t.Slug)/$($t.Id)") } }
-                    "TV_PROGRAM" { if ($t.Id) { $collected.Add("https://www.sbs.com.au/ondemand/tv-program/$($t.Slug)/$($t.Id)") } }
+                    "MOVIE"      { if ($t.Id) { $u = "https://www.sbs.com.au/ondemand/movie/$($t.Slug)/$($t.Id)"; $collected.Add($u); $names[$u] = $t.Title } }
+                    "TV_PROGRAM" { if ($t.Id) { $u = "https://www.sbs.com.au/ondemand/tv-program/$($t.Slug)/$($t.Id)"; $collected.Add($u); $names[$u] = $t.Title } }
                     "TV_SERIES"  {
                         try {
                             $sh = (Invoke-WebRequest "https://www.sbs.com.au/ondemand/tv-series/$($t.Slug)" -UseBasicParsing -ErrorAction Stop).Content
@@ -185,6 +197,7 @@ while ($true) {
                 # API lists newest first; reverse so the queue runs Ep 1 upwards.
                 $epUrls = @($eps | ForEach-Object { "https://iview.abc.net.au" + $_._links.deeplink.href })
                 [array]::Reverse($epUrls)
+                $eps | ForEach-Object { $names["https://iview.abc.net.au" + $_._links.deeplink.href] = "$($_.showTitle) $($_.title)" }
                 Write-Host "  $($season.displaySubtitle): $($epUrls.Count) episode(s)"
                 $epUrls | ForEach-Object { $collected.Add($_) }
             }
@@ -253,8 +266,8 @@ while ($true) {
             if ($url -match "[?&]list=") { $listUrl = $url }
             if ($listUrl -match "youtube\.com/(@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)$") { $listUrl += "/videos" }
             Write-Host "Listing YouTube videos: $listUrl"
-            $out = & $ytdlp --flat-playlist --no-warnings --print "%(url)s" $listUrl 2>&1
-            $urls = @($out | ForEach-Object { "$_" } |
+            $out = & $ytdlp --encoding utf-8 --flat-playlist --no-warnings --print "%(url)s %(title)s" $listUrl 2>&1
+            $urls = @($out | ForEach-Object { $u, $name = "$_" -split ' ', 2; $names[$u] = $name; $u } |
                 Where-Object { $_ -match '^https://www\.youtube\.com/(watch\?v=|shorts/)' } | Select-Object -Unique)
             if ($urls.Count -eq 0) {
                 Write-Host "  Could not list the videos - queueing the link as-is (yt-dlp will download them all)."
@@ -278,6 +291,12 @@ while ($true) {
     if ($isBbc) { $target = $bbcUrls } else { $target = $sbsUrls }
     Write-Host "Found $(@($urls).Count) episode(s):"
     $urls | ForEach-Object { Write-Host "  $_"; $target.Add($_) }
+}
+
+if ($single) {
+    $found = @($sbsUrls) + @($bbcUrls)
+    if ($OutFile) { [IO.File]::WriteAllLines($OutFile, [string[]]@($found | ForEach-Object { "$_`t$($names[$_])" })) }
+    if ($found.Count) { exit 0 } else { exit 2 }
 }
 
 # Nothing entered / collected: just close, no prompt.

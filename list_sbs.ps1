@@ -11,12 +11,13 @@
 # Optional, to skip the questions:  list_sbs.ps1 -Days 7 -Find "crime" -NoOpen
 #   -Days 0 = everything, any date.
 #   -Refresh = read SBS again now.
+#   -CacheOnly = update sbs_cache.json and leave sbs_list.txt alone (sbs_gui.ps1).
 #
 # One read is about 600 requests, and SBS blocks an address that sends too many.
 # So the titles are kept in sbs_cache.json for 12 hours: asking again for another
 # period or word is instant and sends SBS nothing.
 
-param([int]$Days = -1, [string]$Find, [switch]$NoOpen, [switch]$Refresh)
+param([int]$Days = -1, [string]$Find, [switch]$NoOpen, [switch]$Refresh, [switch]$CacheOnly)
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $listFile  = Join-Path $scriptDir "sbs_list.txt"
@@ -176,6 +177,8 @@ if (-not $titles) {
     # Only a complete read is worth keeping.
     if ($failed.Count -eq 0) { [IO.File]::WriteAllText($cacheFile, (ConvertTo-Json $titles -Compress)) }
 }
+
+if ($CacheOnly) { exit 0 }
 
 $now   = Get-Date
 $since = if ($Days -gt 0) { $now.AddDays(-$Days) } else { [datetime]::MinValue }

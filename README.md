@@ -96,6 +96,30 @@ If you installed yt-dlp in `/usr/local/bin` without Homebrew, follow
 Use links that end in a number. Series pages need the scraper, which is Windows only for now.
 Macs can't play `.mkv` files in QuickTime, so use [VLC](https://www.videolan.org/vlc/).
 
+## Window version
+
+Prefer a window to a menu? Double-click `sbs_gui.bat`. It needs nothing extra beyond the
+[setup below](#setup), and it uses the same folder, scripts, queue and login as the menu, so
+you can switch between the two.
+
+- **Add shows:** drag a link from your browser onto the window, or copy it and press Ctrl+V.
+  A film or single episode goes straight into the queue. A series, collection, program,
+  playlist or channel opens a list, so you can tick the episodes you want.
+- **What's new:** search, tick and add recent SBS titles. F5 reads SBS again (a minute or two).
+- **Queue:** Start, Stop, reorder and remove. Stop, then Start, carries on where it left off.
+- **Settings:** output folders, and your SBS login if it isn't already in `download_sbs.ps1`.
+  A login saved here is encrypted by Windows for your user on that PC.
+- **Keys:** Ins or Space ticks the selected rows, Shift+click selects a range, Del removes from
+  the queue, and Alt shows the letter for each button.
+
+Windows blocks dragging from a browser onto a window that is running as administrator. If that
+happens, the window says so and offers to reopen normally. BBC needs a VPN, so it is only in the menu.
+
+**Already using an older copy?** Copy the new files over the old ones, all of them, because the
+window needs the updated scripts. Your queue and `downloaded.txt` are kept, but
+`download_sbs.ps1` is replaced, so put your SBS login and any changes of your own back in.
+This also fixes videos coming out short after a download was cut off and restarted.
+
 ## The scripts
 
 | File | What it does |
@@ -104,6 +128,7 @@ Macs can't play `.mkv` files in QuickTime, so use [VLC](https://www.videolan.org
 | `download_bbc.ps1` | BBC downloader. Brings up a UK WireGuard tunnel, **checks you really are on a UK IP**, runs `bbc_queue.txt`, then drops the tunnel. |
 | `scrape_sbs.ps1` | Expands a series/show page into individual episode URLs and appends them to the right queue. Handles SBS series pages (yt-dlp can't), every season of an iView show (via ABC's API), every episode of an ABC Listen program, and BBC `/episodes/` pages. |
 | `list_sbs.ps1` | Lists what's new on SBS On Demand, with dates and links, for the period you choose. |
+| `sbs_gui.bat`, `sbs_gui.ps1` | The window version (see above). |
 | `menu.bat` | Optional one-key menu for all of the above. |
 | `yt-dlp-plugins\sbsfix` | The SBS fix plugin (see above). |
 

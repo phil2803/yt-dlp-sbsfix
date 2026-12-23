@@ -10,3 +10,8 @@ sbs_cache.json
 *.conf
 .netrc
 __pycache__/
+sbs_login.xml
+sbs_gui_*.tmp
+sbs_gui_names.txt
+sbs_queue.txt.new
+*.bak
