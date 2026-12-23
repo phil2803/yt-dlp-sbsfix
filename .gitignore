@@ -14,5 +14,6 @@ sbs_login.xml
 sbs_gui_*.tmp
 sbs_gui_names.txt
 sbs_gui_progress.txt
+sbs_gui_files.txt
 sbs_queue.txt.new
 *.bak

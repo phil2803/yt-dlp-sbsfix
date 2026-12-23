@@ -114,6 +114,7 @@ you can switch between the two.
   A login saved here is encrypted by Windows for your user on that PC.
 - **Keys:** Ins or Space ticks the selected rows, Shift+click selects a range, Del removes from
   the queue, and Alt shows the letter for each button.
+- **Find a download:** select it in the queue and press **Open folder**. The file is highlighted.
 
 Windows blocks dragging from a browser onto a window that is running as administrator. If that
 happens, the window says so and offers to reopen normally. BBC needs a VPN, so it is only in the menu.

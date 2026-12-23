@@ -129,8 +129,8 @@ function Read-Lines($path, $encoding = $utf8) {
               <ComboBoxItem Content="Any date" Tag="0"/>
               <ComboBoxItem Content="Coming up" Tag="-1"/>
             </ComboBox>
-            <CheckBox x:Name="OlderBox" IsChecked="True" Margin="16,0,0,0" VerticalAlignment="Center"
-              Content="Include _older series SBS lists as recently added"
+            <CheckBox x:Name="OlderBox" IsChecked="False" Margin="16,0,0,0" VerticalAlignment="Center"
+              Content="Also show _older series SBS lists as recently added"
               ToolTip="Often a new season. SBS only gives the date the series first appeared."/>
           </DockPanel>
           <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
@@ -304,6 +304,17 @@ function Save-Progress($link, [int]$pct) {
     if (-not $link -or [int]$progress[$link] -eq $pct) { return }
     if ($pct) { $progress[$link] = $pct } else { $progress.Remove($link) }
     try { [IO.File]::WriteAllLines($progressFile, [string[]]@($progress.Keys | ForEach-Object { "$_`t$($progress[$_])" })) } catch { }
+}
+# Where each finished item was saved, without the .mkv or .mp4: link -> D:\...\Title
+$savedFile = Join-Path $scriptDir 'sbs_gui_files.txt'
+$saved = @{}; $savedAs = ''
+if (Test-Path -LiteralPath $savedFile) {
+    foreach ($l in @(Read-Lines $savedFile)) { $k, $v = $l -split "`t", 2; if ($v) { $saved[$k] = $v } }
+}
+function Save-Place($link, $path) {
+    if ($saved[$link] -eq $path) { return }
+    $saved[$link] = $path
+    try { [IO.File]::AppendAllText($savedFile, "$link`t$path`r`n", $utf8) } catch { }
 }
 function Get-StartText($link) { return "Available from $($upcoming[$link].Date.ToString('ddd d MMM, h:mm tt'))" }
 # Status, bar and details for a link that is not downloading.
@@ -704,6 +715,7 @@ function Complete-Item($link, [string]$status, [string]$why, [switch]$NoRead) {
     elseif ($status -eq 'Done' -and $script:lastError) { $status = 'Failed' }
     if ($status -eq 'Done') {
         Set-Row $link @{ Status = 'Done'; Pct = 100; Detail = '' }
+        if ($link -eq $script:current -and $script:savedAs) { Save-Place $link $script:savedAs }
         Save-Progress $link 0
     } elseif ($status -eq 'Stopped') {
         $n = [int]$progress[$link]
@@ -779,6 +791,7 @@ function Start-NextDownload {
     }
 }
 function Show-Current($link) {
+    $script:savedAs = ''
     $script:current = $link; $script:lastError = ''; $script:streams = 0; $script:stream = ''
     Set-Row $link @{ Status = 'Downloading'; Pct = [int]$progress[$link]; Detail = 'Starting...' }
     $left = @($queueTable.Rows | Where-Object { (Test-Ready $_) -or ($_.Link -ne $link -and $running[$_.Link] -eq 'waiting') }).Count
@@ -801,7 +814,8 @@ function Read-DownloadLine($line) {
     Add-Log $line
     # Counts the picture and sound files; subtitles are not counted.
     if ($line -match '^\[download\] (?:Destination: (.+)|(.+) has already been downloaded)$') {
-        $file = Split-Path -Leaf "$($matches[1])$($matches[2])"
+        $path = "$($matches[1])$($matches[2])"; $file = Split-Path -Leaf $path
+        if ($file -notmatch '\.(vtt|srt|ttml|ass|dfxp)$') { $script:savedAs = $path -replace '\.[A-Za-z0-9]{2,4}$', '' -replace '\.f[\w-]+$', '' }
         if ($file -match '\.(vtt|srt|ttml|ass|dfxp)$') { $script:streams = 0; $script:stream = '' }
         elseif ($file -ne $script:stream) { $script:stream = $file; $script:streams++ }
     } elseif ($line -match '^Retry ') { $script:streams = 0; $script:stream = '' }
@@ -867,7 +881,7 @@ function Update-NewFilter {
         $newTable.DefaultView.Sort = if ($up) { 'Date ASC, Title ASC' } else { 'Date DESC, Title ASC' }
     }
     if ($days -gt 0) {
-        $since = (Get-Date).AddDays(-$days).ToString('MM/dd/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        $since = (Get-Date).Date.AddDays(-$days).ToString('MM/dd/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         $p = "Date >= #$since#"
         if ($ui.OlderBox.IsChecked) { $p = "($p OR (Note = 'Recently added' AND Kind = 'Series'))" }
         $parts += $p
@@ -1071,6 +1085,58 @@ $ui.StopButton.Add_Click({ $script:stopping = $true; Set-Status 'Stopping...'; S
 $ui.UpButton.Add_Click({ Move-Selected -1 })
 $ui.DownButton.Add_Click({ Move-Selected 1 })
 function Get-Selected { foreach ($i in @($ui.QueueGrid.SelectedItems)) { $i.Row } }
+# The folder download_sbs.ps1 uses for a link: a DEST line above it in the queue,
+# or else the site's folder. Keep in step with Get-AutoDest there.
+function Get-ItemFolder($link) {
+    $base = @{}; foreach ($f in $folderKeys) { $base[$f[0]] = $f[2] }
+    $dest = ''; $seen = $false
+    foreach ($l in @(Get-QueueLines)) {
+        if ($l -match '^\s*(\w+)\s*=\s*(.+)$' -and $base[$matches[1]]) { $base[$matches[1]] = $matches[2].Trim().TrimEnd('\', '/') }
+        elseif (-not $seen -and $l -match '^\s*DEST[=:](.*)$') { $dest = $matches[1].Trim().TrimEnd('\', '/'); if ($dest -eq 'AUTO') { $dest = '' } }
+        elseif ($l -eq $link) { $seen = $true }
+    }
+    if ($seen -and $dest) { return $dest }
+    $show = { param($name) (Get-Culture).TextInfo.ToTitleCase($name.Replace('-', ' ')) }
+    if ($link -match 'sbs\.com\.au/ondemand/tv-series/([^/?]+)') { return "$($base['sbstv'])\$(& $show $matches[1])" }
+    if ($link -match 'sbs\.com\.au') { return $base['sbsmovies'] }
+    if ($link -match 'iview\.abc\.net\.au/show/([^/?]+)') { return "$($base['iview'])\$(& $show $matches[1])" }
+    if ($link -match 'iview\.abc\.net\.au') { return $base['iview'] }
+    if ($link -match 'abc\.net\.au/listen/programs/([^/?]+)') { return "$($base['abclisten'])\$(& $show $matches[1])" }
+    if ($link -match 'youtube\.com|youtu\.be') { return $base['youtube'] }
+}
+# The downloaded file, going by where it was saved, or else by its title.
+function Find-ItemFile($link) {
+    $plain = { param($t) ("$t" -replace '[^\p{L}\p{Nd}]', '').ToLowerInvariant() }
+    $tries = @()
+    if ($saved[$link]) { $tries += , @((Split-Path -Parent $saved[$link]), (Split-Path -Leaf $saved[$link])) }
+    $f = Get-ItemFolder $link
+    if ($f) { $tries += , @($f, (Get-LinkName $link)) }
+    foreach ($t in $tries) {
+        $want = & $plain $t[1]
+        if (-not $want -or -not (Test-Path -LiteralPath $t[0])) { continue }
+        $hit = Get-ChildItem -LiteralPath $t[0] -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -match '^\.(mkv|mp4|m4v|webm|mov|ts|mp3|m4a|aac|opus|ogg)$' -and $_.BaseName -notmatch '\.f[\w-]+$' -and (& $plain $_.BaseName) -eq $want } | Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
+}
+# Shows the selected (or first ticked) item in Explorer.
+function Open-ItemFolder {
+    $row = @(Get-Selected)[0]
+    if (-not $row) { $row = @($queueTable.Rows | Where-Object { $_.Tick })[0] }
+    if ($row) {
+        $file = Find-ItemFile $row.Link
+        if ($file) { Start-Process explorer.exe "/select,`"$file`""; Set-Status "Opened the folder: $file"; return }
+        $f = if ($row.Status -eq 'Done' -and $saved[$row.Link]) { Split-Path -Parent $saved[$row.Link] } else { Get-ItemFolder $row.Link }
+        $why = if ($row.Status -eq 'Done') { "Couldn't find the file for $($row.Title), so it may have been moved or renamed. It was saved in $f" } else { "$($row.Title) isn't downloaded yet. It will go in $f" }
+    } else {
+        $f = $script:lastFolder; $why = "Opened the last folder used: $f"
+        if (-not $f) { Set-Status 'Select an item in the queue first. This opens the folder it is in.'; return }
+    }
+    # A series folder is only made when its first episode downloads: open the one above.
+    $open = $f
+    while ($open -and -not (Test-Path -LiteralPath $open)) { $open = Split-Path -Parent $open }
+    if ($open) { Start-Process explorer.exe "`"$open`""; Set-Status $why } else { Set-Status "Can't open $f. Is that drive connected?" }
+}
 # Removes the ticked items, or if nothing is ticked the selected ones.
 function Remove-Chosen {
     $links = @(Get-Ticked $queueTable)
@@ -1101,10 +1167,7 @@ $ui.ClearButton.Add_Click({
     $l = @($queueTable.Rows | Where-Object { $_.Status -eq 'Done' } | ForEach-Object { $_.Link })
     if ($l.Count) { $n = Remove-QueueRows $l; Set-Status "Cleared $n finished item(s). The files are not touched." } else { Set-Status 'Nothing has finished yet.' }
 })
-$ui.FolderButton.Add_Click({
-    $f = if ($script:lastFolder) { $script:lastFolder } else { $folderBoxes['sbstv'].Text }
-    if (Test-Path -LiteralPath $f) { Start-Process explorer.exe "`"$f`"" } else { Set-Status "Not there yet: $f" }
-})
+$ui.FolderButton.Add_Click({ Open-ItemFolder })
 $ui.SaveFoldersButton.Add_Click({ Save-Folders })
 $ui.SaveLoginButton.Add_Click({ Save-Login })
 

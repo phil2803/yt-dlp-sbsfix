@@ -182,7 +182,7 @@ if (-not $titles) {
 if ($CacheOnly) { exit 0 }
 
 $now   = Get-Date
-$since = if ($Days -gt 0) { $now.AddDays(-$Days) } else { [datetime]::MinValue }
+$since = if ($Days -gt 0) { $now.Date.AddDays(-$Days) } else { [datetime]::MinValue }
 $new   = @(); $returning = @()
 foreach ($t in $titles) {
     if ($Find -and $t.Title.IndexOf($Find, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
