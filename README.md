@@ -68,6 +68,31 @@ SBS now requires a (free) SBS On Demand account, so pass `-u EMAIL -p PASSWORD`
 
 > Plugins work with the official Windows `yt-dlp.exe` and with pip installs.
 
+### Using it on a Mac
+
+The scripts are Windows only, but the SBS plugin works with yt-dlp on any system. The
+plugin has been checked on Linux, but these steps have **not been tried on a Mac yet**, so please
+open an issue to say how you go.
+
+1. Install [Homebrew](https://brew.sh) if you don't have it, then in Terminal:
+   ```
+   brew install yt-dlp ffmpeg
+   ```
+2. Download this repo (green **Code** button, then **Download ZIP**) and unzip it. Copy its
+   `yt-dlp-plugins` folder into your home folder, the one with your user name.
+3. Check that the plugin loads. This should print a line with `sbsfix (SBSIE)`:
+   ```
+   yt-dlp -v 2>&1 | grep sbsfix
+   ```
+4. Download an episode or movie, using your own SBS On Demand email and the link from your browser:
+   ```
+   yt-dlp -u "YOUR_SBS_EMAIL" --write-subs --sub-langs en --convert-subs srt --remux-video mkv -P ~/Movies/SBS "SBS_LINK"
+   ```
+   It asks for your SBS password (nothing shows as you type) and saves to `Movies/SBS`.
+
+Use links that end in a number. Series pages need the scraper, which is Windows only for now.
+Macs can't play `.mkv` files in QuickTime, so use [VLC](https://www.videolan.org/vlc/).
+
 ## The scripts
 
 | File | What it does |
