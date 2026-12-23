@@ -18,14 +18,21 @@ trap {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $queueFile = Join-Path $scriptDir "sbs_queue.txt"
-$runFile   = Join-Path $scriptDir "sbs_gui_run.tmp"
-$pickFile  = Join-Path $scriptDir "sbs_gui_pick.tmp"
+$runFile   = Join-Path $scriptDir "sbs_gui_run_$PID.tmp"
+$pickFile  = Join-Path $scriptDir "sbs_gui_pick_$PID.tmp"
 $namesFile = Join-Path $scriptDir "sbs_gui_names.txt"
 $archive   = Join-Path $scriptDir "downloaded.txt"
 $cacheFile = Join-Path $scriptDir "sbs_cache.json"
 $loginFile = Join-Path $scriptDir "sbs_login.xml"
 $utf8      = New-Object Text.UTF8Encoding $false
 $ansi      = [Text.Encoding]::Default      # what Get-Content / Add-Content use for the queue
+
+# All lines of a file, even while a download or an editor has it open.
+function Read-Lines($path, $encoding = $utf8) {
+    $fs = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    $sr = New-Object IO.StreamReader($fs, $encoding)
+    try { while ($null -ne ($l = $sr.ReadLine())) { $l } } finally { $sr.Dispose() }
+}
 
 # ---------------------------------------------------------------- window layout
 [xml]$xaml = @'
@@ -262,16 +269,37 @@ $toExpand   = New-Object Collections.ArrayList     # links waiting for scrape_sb
 $expanding  = $null
 $lister     = $null                                # the scrape_sbs.ps1 now running
 $cancelled  = $false
-$download   = $null
+$download   = $null                                # the download_sbs.ps1 now running
+$running    = @{}                                 # links it was given
 $current    = $null                                # link now downloading
-$settled    = $false                               # its result is already known
+$tried      = @{}                                 # links started since Start was pressed
+$paused     = @{}                                 # site -> why it is left alone until the next Start
 $stopping   = $false
-$running    = @{}                                 # links in this run
 $lastError  = ''
 $lastFolder = ''
 $secret     = ''
 $refreshing = $false
 
+# How far each unfinished download got, so the bar is right after a restart.
+$progressFile = Join-Path $scriptDir 'sbs_gui_progress.txt'
+$progress = @{}
+$stream   = ''                                     # the file yt-dlp is on, e.g. x.f5299.mp4
+$streams  = 0                                      # 1 = picture, 2 = sound
+if (Test-Path -LiteralPath $progressFile) {
+    foreach ($l in @(Read-Lines $progressFile)) { if ($l -match '^(\S+)\t(\d+)$') { $progress[$matches[1]] = [int]$matches[2] } }
+}
+function Save-Progress($link, [int]$pct) {
+    if (-not $link -or [int]$progress[$link] -eq $pct) { return }
+    if ($pct) { $progress[$link] = $pct } else { $progress.Remove($link) }
+    try { [IO.File]::WriteAllLines($progressFile, [string[]]@($progress.Keys | ForEach-Object { "$_`t$($progress[$_])" })) } catch { }
+}
+# Status, bar and details for a link that is not downloading.
+function Get-RestState($link) {
+    if (Test-Have $link) { return 'Done', 100, 'Already downloaded' }
+    $n = [int]$progress[$link]
+    if ($n) { return 'Waiting', $n, "$n% done, Start carries on from here" }
+    return 'Waiting', 0, ''
+}
 function Set-Status($text) { $ui.StatusText.Text = $text }
 function Add-Log($text) {
     if ($ui.LogBox.LineCount -gt 3000) { $ui.LogBox.Clear() }
@@ -297,8 +325,10 @@ function Get-LinkId($url) {
 }
 function Test-Have($url) { $id = Get-LinkId $url; return [bool]($id -and $have.Contains($id)) }
 function Read-Archive {
+    if (-not (Test-Path -LiteralPath $archive)) { $have.Clear(); return }
+    $lines = @(Read-Lines $archive)
     $have.Clear()
-    if (Test-Path -LiteralPath $archive) { foreach ($l in [IO.File]::ReadAllLines($archive)) { [void]$have.Add($l.Trim()) } }
+    foreach ($l in $lines) { [void]$have.Add($l.Trim()) }
 }
 
 # Works out what a link is: Kind = single (queue it), expand (list its episodes)
@@ -382,6 +412,8 @@ function Get-DroppedLinks($data) {
 # ---------------------------------------------------------------- queue file
 function Test-IsLink($line) { $t = $line.Trim(); return ($t -match '^https?://') }
 function Read-Queue {
+    $lines = @()
+    if (Test-Path -LiteralPath $queueFile) { $lines = @(Read-Lines $queueFile $ansi) }
     $old = @{}
     foreach ($r in $queueTable.Rows) { $old[$r.Link] = @($r.Status, $r.Pct, $r.Detail, $r.Tick) }
     $queueTable.Rows.Clear()
@@ -389,20 +421,21 @@ function Read-Queue {
     if (-not (Test-Path -LiteralPath $queueFile)) { return }
     $script:queueStamp = (Get-Item -LiteralPath $queueFile).LastWriteTimeUtc
     $pre = @()
-    foreach ($line in [IO.File]::ReadAllLines($queueFile, $ansi)) {
+    foreach ($line in $lines) {
         if (-not (Test-IsLink $line)) { $pre += $line; continue }
         $link = $line.Trim()
         $s = $old[$link]
-        if (-not $s) { if (Test-Have $link) { $s = @('Done', 100, 'Already downloaded') } else { $s = @('Waiting', 0, '') } }
+        if (-not $s) { $s = @(Get-RestState $link) }
         [void]$queueTable.Rows.Add($link, (Get-LinkName $link), $s[0], $s[1], $s[2], ($pre -join "`n"), [bool]$s[3])
         $pre = @()
     }
     $script:queueTail = $pre -join "`n"
+    Update-QueueCount
 }
-function Get-QueueLines([scriptblock]$want) {
+function Get-QueueLines {
     foreach ($r in $queueTable.Rows) {
         if ($r.Pre) { $r.Pre -split "`n" }
-        if (-not $want -or (& $want $r)) { $r.Link }
+        $r.Link
     }
     if ($queueTail) { $queueTail -split "`n" }
 }
@@ -429,7 +462,7 @@ function Add-ToQueue($links) {
     $added = 0
     foreach ($link in $links) {
         if ($known.ContainsKey($link)) { continue }
-        $s = if (Test-Have $link) { @('Done', 100, 'Already downloaded') } else { @('Waiting', 0, '') }
+        $s = @(Get-RestState $link)
         $known[$link] = $queueTable.Rows.Add($link, (Get-LinkName $link), $s[0], $s[1], $s[2], $queueTail)
         $script:queueTail = ''
         $added++
@@ -452,7 +485,7 @@ function Remove-QueueRows($links) {
     Sync-Queue
     $gone = 0
     foreach ($link in $links) {
-        if ($script:download -and $link -eq $script:current) { Set-Status 'That one is downloading now. Press Stop first.'; continue }
+        if ($running.ContainsKey($link)) { Set-Status 'That one is downloading now. Press Stop first.'; continue }
         for ($i = 0; $i -lt $queueTable.Rows.Count; $i++) {
             if ($queueTable.Rows[$i].Link -ne $link) { continue }
             $pre = $queueTable.Rows[$i].Pre
@@ -463,10 +496,11 @@ function Remove-QueueRows($links) {
                 } else { $script:queueTail = (@($pre, $queueTail) | Where-Object { $_ }) -join "`n" }
             }
             $queueTable.Rows.RemoveAt($i); $gone++
+            $tried.Remove($link)                     # so adding it again tries it again
             break
         }
     }
-    if ($gone) { Save-Queue }
+    if ($gone) { Save-Queue; Update-QueueCount }
     return $gone
 }
 
@@ -561,11 +595,12 @@ function Start-NextExpand {
         $links = @()
         foreach ($row in $rows) {
             $link, $title = $row -split "`t", 2
-            if ($known[$link]) { continue }
+            # A channel that could not be listed comes back as itself; never queue that.
+            if ($known[$link] -or (Get-LinkKind $link).Kind -ne 'single') { continue }
             $known[$link] = $true; $links += $link
             Save-Name $link $title
         }
-        if ($links.Count -eq 1 -and $pickTable.Rows.Count -eq 0 -and (Get-LinkKind $links[0]).Kind -eq 'single') {
+        if ($links.Count -eq 1 -and $pickTable.Rows.Count -eq 0) {
             $n = Add-ToQueue $links
             $ui.QueueTab.IsSelected = $true
             Set-Status $(if ($n) { "Added: $(Get-LinkName $links[0])" } else { 'Already in the queue.' })
@@ -577,6 +612,8 @@ function Start-NextExpand {
             $ui.PickTab.Visibility = 'Visible'; $ui.PickTab.IsSelected = $true
             Update-PickCount
             Set-Status "Found $($links.Count) in $(Get-LinkName $from). Tick the ones you want."
+        } elseif ($rows.Count -and $rows[0] -match '^https://www\.youtube\.com/') {
+            Set-Status "YouTube did not give a list of videos for $(Get-LinkName $from). Try again later."
         } else {
             Set-Status "Nothing found for $(Get-LinkName $from). $($script:lastScrape)"
         }
@@ -609,53 +646,123 @@ function Test-ScriptLogin {
     return ($t -match '(?m)^\s*\$sbsUser\s*=\s*["''](?!YOUR_)[^"'']+["'']')
 }
 function Set-Row($link, $values) {
-    $r = Find-QueueRow $link
-    if ($r) { foreach ($k in $values.Keys) { $r[$k] = $values[$k] } }
-}
-function Complete-Current($status, $detail) {
-    if ($script:current -and -not $script:settled) {
-        # yt-dlp can hit an error and still report success, so believe downloaded.txt.
-        if ($status -eq 'Done' -and -not $detail) {
-            Read-Archive
-            $id = Get-LinkId $script:current
-            if ($(if ($id) { -not $have.Contains($id) } else { [bool]$script:lastError })) {
-                $status = 'Failed'; $detail = if ($script:lastError) { $script:lastError } else { 'Did not finish' }
-            }
-        }
-        $v = @{ Status = $status; Detail = $detail }
-        if ($status -eq 'Done') { $v.Pct = 100 }
-        Set-Row $script:current $v
+    foreach ($r in $queueTable.Rows) {                # the same link can be in the file twice
+        if ($r.Link -eq $link) { foreach ($k in $values.Keys) { $r[$k] = $values[$k] } }
     }
-    $script:settled = $true
 }
-function Start-Download([bool]$retryFailed) {
+# The queue is downloaded one item at a time, each by its own run of
+# download_sbs.ps1, so items can be added, moved and removed while it works.
+# (ABC Listen goes in batches: the script may fetch those several at a time.)
+function Get-Site($link) { if ($link -match 'youtube\.com|youtu\.be') { 'youtube' } elseif ($link -match 'sbs\.com\.au') { 'sbs' } else { '' } }
+function Test-Ready($r) { return ($r.Status -eq 'Waiting' -and -not $tried[$r.Link] -and -not $paused[(Get-Site $r.Link)]) }
+
+# What to download next, and the queue lines to give the script: the folder
+# lines above it, the DEST in force there, then the link.
+function Get-NextItems {
+    $folders = @(); $dest = @(); $pick = @(); $pickDest = ''
+    foreach ($r in $queueTable.Rows) {
+        foreach ($l in ($r.Pre -split "`n")) {
+            $l = $l.Trim()
+            if ($l -match '^DEST[=:]') { $dest = @($l) }
+            elseif ($l -match '^\w+\s*=') { if ($pick.Count) { return @{ Links = $pick; Lines = $folders + $pickDest + $pick } }; $folders += $l }
+        }
+        if (-not (Test-Ready $r)) { continue }
+        $listen = $r.Link -match 'abc\.net\.au/listen/'
+        if (-not $pick.Count) {
+            $pick = @($r.Link); $pickDest = $dest
+            if (-not $listen) { break }
+        } elseif ($listen -and "$dest" -eq "$pickDest" -and $pick -notcontains $r.Link) { $pick += $r.Link }
+    }
+    if ($pick.Count) { return @{ Links = $pick; Lines = $folders + $pickDest + $pick } }
+}
+
+function Update-Have { try { Read-Archive } catch { Add-Log "Could not read downloaded.txt: $($_.Exception.Message)" } }
+# Records how an item went. yt-dlp can hit an error and still report success, or
+# be stopped just after finishing, so downloaded.txt has the last word.
+function Complete-Item($link, [string]$status, [string]$why, [switch]$NoRead) {
+    if (-not $running[$link] -or $running[$link] -eq 'settled') { return }
+    $running[$link] = 'settled'
+    if (-not $NoRead) { Update-Have }
+    $id = Get-LinkId $link
+    if ($id) { if ($have.Contains($id)) { $status = 'Done' } elseif ($status -eq 'Done') { $status = 'Failed' } }
+    elseif ($status -eq 'Done' -and $script:lastError) { $status = 'Failed' }
+    if ($status -eq 'Done') {
+        Set-Row $link @{ Status = 'Done'; Pct = 100; Detail = '' }
+        Save-Progress $link 0
+    } elseif ($status -eq 'Stopped') {
+        $n = [int]$progress[$link]
+        Set-Row $link @{ Status = 'Stopped'; Detail = "$(if ($n) { "$n% done, " })Start carries on from here" }
+    } else {
+        if (-not $why) { $why = if ($script:lastError) { $script:lastError } else { 'Did not finish' } }
+        Set-Row $link @{ Status = 'Failed'; Detail = $why }
+        # Trying the rest of that site now would only be refused again.
+        $site = Get-Site $link
+        if ($site -eq 'youtube' -and $why -match 'not a bot') { $paused[$site] = 'YouTube is refusing downloads for now. Wait an hour or so, then press Start.' }
+        elseif ($site -eq 'sbs' -and $why -match 'Invalid username/password') { $paused[$site] = 'SBS did not accept the login. Check it in Settings, then press Start.' }
+        if ($paused[$site]) {
+            foreach ($r in $queueTable.Rows) { if ($r.Status -eq 'Waiting' -and (Get-Site $r.Link) -eq $site) { $r.Detail = $paused[$site] } }
+        }
+    }
+}
+
+function Start-Download {
     if ($script:download) { return }
     Sync-Queue
-    $wanted = @{}
+    if (-not (Test-Path -LiteralPath (Join-Path $scriptDir 'yt-dlp.exe'))) { Set-Status "yt-dlp.exe is not in $scriptDir. The README says where to get it."; return }
+    $sbs = $false; $any = $false
     foreach ($r in $queueTable.Rows) {
-        if ($r.Status -eq 'Waiting' -or ($retryFailed -and $r.Status -in 'Failed', 'Stopped')) { $wanted[$r.Link] = $true }
+        if ($r.Status -notin 'Waiting', 'Failed', 'Stopped') { continue }
+        $any = $true
+        if ((Get-Site $r.Link) -eq 'sbs') { $sbs = $true }
     }
-    if (-not $wanted.Count) { if ($retryFailed) { Set-Status 'Nothing is waiting in the queue.' }; return }
+    if (-not $any) { Set-Status 'Nothing is waiting in the queue.'; return }
+    if ($sbs -and -not (Get-Login) -and -not (Test-ScriptLogin)) {
+        $ui.SettingsTab.IsSelected = $true
+        Set-Status 'SBS needs a free On Demand login. Fill it in here, press Save login, then Start again.'
+        return
+    }
+    foreach ($r in $queueTable.Rows) {
+        if ($r.Status -in 'Waiting', 'Failed', 'Stopped') { $r.Status = 'Waiting'; $r.Pct = [int]$progress[$r.Link]; $r.Detail = '' }
+    }
+    $tried.Clear(); $paused.Clear(); $script:stopping = $false
+    Start-NextDownload
+}
+# Starts the next waiting item, or says how it all went.
+function Start-NextDownload {
+    try { Sync-Queue } catch { Add-Log "Could not read sbs_queue.txt: $($_.Exception.Message)" }
+    $next = Get-NextItems
+    if (-not $next) {
+        $f = @($queueTable.Rows | Where-Object { $tried[$_.Link] -and $_.Status -eq 'Failed' }).Count
+        $say = @(if ($f) { "Finished, but $f failed. Press Start to try again." } elseif (-not $paused.Count) { 'All downloads finished.' }) + @($paused.Values)
+        Set-Status ($say -join ' ')
+        return
+    }
+    foreach ($l in $next.Links) { $tried[$l] = $true; $running[$l] = 'waiting' }
+    $script:current = if ($next.Links.Count -eq 1) { $next.Links[0] }
+    $script:lastError = ''; $script:streams = 0; $script:stream = ''
     $vars = @{}
-    if (@($wanted.Keys | Where-Object { $_ -match 'sbs\.com\.au' }).Count) {
+    if ((Get-Site $next.Links[0]) -eq 'sbs') {
         $login = Get-Login
-        if (-not $login -and -not (Test-ScriptLogin)) {
-            $ui.SettingsTab.IsSelected = $true
-            Set-Status 'SBS needs a free On Demand login. Fill it in here, press Save login, then Start again.'
-            return
-        }
         if ($login) {
             $vars = @{ SBS_GUI_USER = $login.UserName; SBS_GUI_PASS = $login.Password }
             $script:secret = $login.Password
         }
     }
-    foreach ($l in $wanted.Keys) { Set-Row $l @{ Status = 'Waiting'; Pct = 0; Detail = '' } }
-    [IO.File]::WriteAllLines($runFile, [string[]]@(Get-QueueLines { param($r) $wanted.ContainsKey($r.Link) }), $ansi)
-    $script:running = $wanted
-    $script:current = $null; $script:settled = $true; $script:stopping = $false; $script:lastError = ''
-    Set-Status "Downloading $($wanted.Count) item(s)..."
-    $script:download = Start-Script 'download_sbs.ps1' @('-Queue', "`"$runFile`"", '-NoPause') $vars ${function:Read-DownloadLine} ${function:Complete-Download}
-    Update-Buttons
+    if ($script:current) { Show-Current $script:current }
+    try {
+        [IO.File]::WriteAllLines($runFile, [string[]]$next.Lines, $ansi)
+        $script:download = Start-Script 'download_sbs.ps1' @('-Queue', "`"$runFile`"", '-NoPause') $vars ${function:Read-DownloadLine} ${function:Complete-Download}
+    } catch {
+        foreach ($l in $next.Links) { Set-Row $l @{ Status = 'Failed'; Detail = 'The downloader could not be started' } }
+        $running.Clear(); $script:current = $null
+        Set-Status "The downloader could not be started: $($_.Exception.Message)"
+    }
+}
+function Show-Current($link) {
+    $script:current = $link; $script:lastError = ''; $script:streams = 0; $script:stream = ''
+    Set-Row $link @{ Status = 'Downloading'; Pct = [int]$progress[$link]; Detail = 'Starting...' }
+    $left = @($queueTable.Rows | Where-Object { (Test-Ready $_) -or ($_.Link -ne $link -and $running[$_.Link] -eq 'waiting') }).Count
+    Set-Status "Downloading: $(Get-LinkName $link)$(if ($left) { " ($left more waiting)" })"
 }
 function Read-DownloadLine($line) {
     if ($script:secret) { $line = $line.Replace($script:secret, '********') }
@@ -663,30 +770,41 @@ function Read-DownloadLine($line) {
         # yt-dlp reports the video, then the sound, then finishes up.
         $pct = [double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture)
         $more = $matches[2] -replace '\(frag.*$', '' -replace '~\s*', '' -replace '\s+', ' '
-        Set-Row $script:current @{ Pct = $pct; Detail = "$pct% $more".Trim() }
+        if (-not $script:streams) { return }          # only the subtitles
+        $what = ''
+        if ($script:streams -gt 1) { $what = 'Sound: '; $bar = 99 }      # small, so the bar stays put
+        else { $bar = [Math]::Min($pct, 99) }
+        Set-Row $script:current @{ Pct = $bar; Detail = "$what$pct% $more".Trim() }
+        Save-Progress $script:current ([Math]::Floor($bar))
         return
     }
     Add-Log $line
+    # Counts the picture and sound files; subtitles are not counted.
+    if ($line -match '^\[download\] (?:Destination: (.+)|(.+) has already been downloaded)$') {
+        $file = Split-Path -Leaf "$($matches[1])$($matches[2])"
+        if ($file -match '\.(vtt|srt|ttml|ass|dfxp)$') { $script:streams = 0; $script:stream = '' }
+        elseif ($file -ne $script:stream) { $script:stream = $file; $script:streams++ }
+    } elseif ($line -match '^Retry ') { $script:streams = 0; $script:stream = '' }
     if ($line -match '^Downloading: (.+)$') {
         $link = $matches[1]
-        Complete-Current 'Done' ''
-        $script:current = $link; $script:settled = $false; $script:lastError = ''
-        Set-Row $link @{ Status = 'Downloading'; Pct = 0; Detail = 'Starting...' }
-        Set-Status "Downloading: $(Get-LinkName $link)"
+        if ($script:current -ne $link) {              # the next one of a batch
+            if ($script:current) { Complete-Item $script:current 'Done' }
+            Show-Current $link
+        }
     } elseif ($line -match '^\s+-> (.+)$') { $script:lastFolder = $matches[1] }
     elseif ($line -match '^ABC Listen: \d+ episode') {
         foreach ($r in $queueTable.Rows) {
-            if ($script:running.ContainsKey($r.Link) -and $r.Status -eq 'Waiting' -and $r.Link -match 'abc\.net\.au/listen/') { $r.Status = 'Downloading'; $r.Detail = 'Several at once, no percentage' }
+            if ($running[$r.Link] -eq 'waiting') { $r.Status = 'Downloading'; $r.Detail = 'Several at once, no percentage' }
         }
         Set-Status $line
     }
-    elseif ($line -match '^\[\d+/\d+\] NO AUDIO (\S+)') { Set-Row $matches[1] @{ Status = 'Failed'; Detail = 'This page has no audio' } }
-    elseif ($line -match '^\[\d+/\d+\] FAILED\s+(\S+)\s*(.*)$') { Set-Row $matches[1] @{ Status = 'Failed'; Detail = $matches[2] } }
+    elseif ($line -match '^\[\d+/\d+\] NO AUDIO (\S+)') { Complete-Item $matches[1] 'Failed' 'This page has no audio' }
+    elseif ($line -match '^\[\d+/\d+\] FAILED\s+(\S+)\s*(.*)$') { Complete-Item $matches[1] 'Failed' $matches[2] }
     elseif ($line -match '^\[(\d+/\d+)\] OK') { Set-Status "ABC Listen: $($matches[1]) fetched" }
-    elseif ($line -match '^Skipping \(no audio.*?\): (.+)$') { Set-Row $matches[1] @{ Status = 'Failed'; Detail = 'This page has no audio' } }
-    elseif ($line -match '^Skipping \(.*?\): (.+)$') { Set-Row $matches[1] @{ Status = 'Done'; Pct = 100; Detail = 'Already downloaded' } }
-    elseif ($line -match 'has already been recorded in the archive') { Complete-Current 'Done' 'Already downloaded' }
-    elseif ($line -match '^FAILED after') { Complete-Current 'Failed' $script:lastError }
+    elseif ($line -match '^Skipping \(no audio.*?\): (.+)$') { Complete-Item $matches[1] 'Failed' 'This page has no audio' }
+    elseif ($line -match '^Skipping \(.*?\): (.+)$') { $l = $matches[1]; Complete-Item $l 'Done'; Set-Row $l @{ Detail = 'Already downloaded' } }
+    elseif ($line -match 'has already been recorded in the archive') { Complete-Item $script:current 'Done'; Set-Row $script:current @{ Detail = 'Already downloaded' } }
+    # "FAILED after 3 attempts" is left to Complete-Item: the reason can arrive just after it.
     elseif ($line -match '^Retry ') { Set-Row $script:current @{ Detail = $line } }
     elseif ($line -match '^ERROR: (.+)$') { $script:lastError = $matches[1] }
     elseif ($line -match '^\[(Merger|VideoRemuxer|SubtitlesConvertor|FixupM3u8)\]') { Set-Row $script:current @{ Detail = 'Finishing...' } }
@@ -701,29 +819,12 @@ function Read-DownloadLine($line) {
 }
 function Complete-Download($code) {
     $script:download = $null; $script:secret = ''
-    if (Test-Path -LiteralPath $runFile) { Remove-Item -LiteralPath $runFile }
-    if ($script:stopping) {
-        Complete-Current 'Stopped' 'Start carries on from here'
-        Set-Status 'Stopped. Press Start to carry on.'
-    } elseif ($code -ne 0) {
-        Complete-Current 'Failed' $script:lastError
-        Set-Status "The downloader stopped early. $($script:lastError)"
-    } else { Complete-Current 'Done' '' }
-    $script:current = $null
-    Read-Archive
-    foreach ($r in $queueTable.Rows) {                # ABC Listen, if fetched as a batch
-        if ($r.Status -ne 'Downloading') { continue }
-        if (Test-Have $r.Link) { $r.Status = 'Done'; $r.Pct = 100; $r.Detail = '' }
-        elseif ($script:stopping) { $r.Status = 'Stopped'; $r.Detail = 'Start carries on from here' }
-        else { $r.Status = 'Failed'; $r.Detail = 'Did not finish' }
-    }
-    Update-Buttons
-    if ($script:stopping -or $code -ne 0) { return }
-    Start-Download $false                             # anything added in the meantime
-    if (-not $script:download) {
-        $f = @($queueTable.Rows | Where-Object { $_.Status -eq 'Failed' }).Count
-        Set-Status $(if ($f) { "Finished, but $f failed. Press Start to try them again." } else { 'All downloads finished.' })
-    }
+    if (Test-Path -LiteralPath $runFile) { Remove-Item -LiteralPath $runFile -ErrorAction SilentlyContinue }
+    $status = if ($script:stopping) { 'Stopped' } elseif ($code -ne 0) { 'Failed' } else { 'Done' }
+    Update-Have
+    foreach ($l in @($running.Keys)) { Complete-Item $l $status -NoRead }
+    $running.Clear(); $script:current = $null
+    if ($script:stopping) { Set-Status 'Stopped. Press Start to carry on.' } else { Start-NextDownload }
 }
 
 # ---------------------------------------------------------------- what's new
@@ -750,7 +851,8 @@ function Update-NewCount {
 }
 function Read-NewTitles {
     if (-not (Test-Path -LiteralPath $cacheFile)) { Update-NewCount; return }
-    $items = @([IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json | ForEach-Object { $_ })
+    try { $items = @([IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json | ForEach-Object { $_ }) }
+    catch { $ui.NewCount.Text = 'The saved list is damaged. Press Refresh to read SBS again.'; return }
     $now = Get-Date
     $newTable.BeginLoadData()
     $newTable.Rows.Clear()
@@ -764,8 +866,17 @@ function Read-NewTitles {
     $newTable.EndLoadData()
     Update-NewFilter
 }
+# One read is about 600 requests, and SBS blocks an address that sends too many.
+function Confirm-Refresh($when) {
+    $a = [Windows.MessageBox]::Show($window, "The list was read from SBS at $($when.ToString('h:mm tt')).`n`nReading it again sends SBS about 600 requests, and it can block you for a few hours if that happens too often. Read it again now?", 'SBS downloader', 'YesNo', 'Question', 'No')
+    return ($a -eq 'Yes')
+}
 function Start-Refresh {
     if ($script:refreshing) { return }
+    if ($newTable.Rows.Count -and (Test-Path -LiteralPath $cacheFile)) {
+        $when = (Get-Item -LiteralPath $cacheFile).LastWriteTime
+        if (((Get-Date) - $when).TotalHours -lt 3 -and -not (Confirm-Refresh $when)) { return }
+    }
     $script:refreshing = $true; $script:refreshSaid = @()
     $script:refreshFrom = Get-Date
     Set-Status 'Reading SBS (a minute or two)...'
@@ -811,7 +922,7 @@ foreach ($f in $folderKeys) {
 }
 function Read-Settings {
     $lines = @()
-    if (Test-Path -LiteralPath $queueFile) { $lines = [IO.File]::ReadAllLines($queueFile, $ansi) }
+    if (Test-Path -LiteralPath $queueFile) { $lines = @(Read-Lines $queueFile $ansi) }
     foreach ($f in $folderKeys) {
         $folderBoxes[$f[0]].Text = $f[2]
         foreach ($l in $lines) { if ($l -match "^\s*$($f[0])\s*=\s*(.+)$") { $folderBoxes[$f[0]].Text = $matches[1].Trim() } }
@@ -838,7 +949,7 @@ function Save-Folders {
     }
     try { [IO.File]::WriteAllLines($queueFile, $lines, $ansi) } catch { Set-Status "Could not save: $($_.Exception.Message)"; return }
     Read-Queue
-    Set-Status 'Folders saved. They apply from the next Start.'
+    Set-Status 'Folders saved. They apply from the next item to download.'
 }
 function Save-Login {
     $u = $ui.UserBox.Text.Trim()
@@ -893,26 +1004,36 @@ $ui.PickAddButton.Add_Click({
     Set-Status "Added $n to the queue. Press Start when you're ready."
 })
 
-$ui.StartButton.Add_Click({ Start-Download $true })
+$ui.StartButton.Add_Click({ Start-Download })
 $ui.StopButton.Add_Click({ $script:stopping = $true; Set-Status 'Stopping...'; Stop-Script $script:download })
 $ui.UpButton.Add_Click({ Move-Selected -1 })
 $ui.DownButton.Add_Click({ Move-Selected 1 })
-# Removes these links, or the ticked ones, or if nothing is ticked the selected ones.
-function Remove-Chosen([string[]]$links) {
-    if (-not $links) { $links = @(Get-Ticked $queueTable) }
-    if (-not $links) { $links = @($ui.QueueGrid.SelectedItems | ForEach-Object { $_.Row.Link }) }
-    if (-not $links) { Set-Status 'Select or tick something in the queue first.'; return }
+function Get-Selected { foreach ($i in @($ui.QueueGrid.SelectedItems)) { $i.Row } }
+# Removes the ticked items, or if nothing is ticked the selected ones.
+function Remove-Chosen {
+    $links = @(Get-Ticked $queueTable)
+    if (-not $links.Count) { $links = @(Get-Selected | ForEach-Object { $_.Link }) }
+    Remove-Links $links
+}
+function Remove-Links($links) {
+    $links = @($links)
+    if (-not $links.Count) { Set-Status 'Select or tick something in the queue first.'; return }
     $n = Remove-QueueRows $links
-    Update-QueueCount
     if ($n -eq $links.Count) { Set-Status "Removed $n from the queue. Downloaded files are not touched." }
     elseif ($n) { Set-Status "Removed $n. The one downloading now was kept; press Stop first to remove it." }
 }
 function Set-QueueTicks($rows, [bool]$on) { foreach ($r in @($rows)) { $r.Tick = $on }; Update-QueueCount }
 $ui.QueueAllButton.Add_Click({ Set-QueueTicks $queueTable.Rows $true })
 $ui.QueueNoneButton.Add_Click({ Set-QueueTicks $queueTable.Rows $false })
-$ui.MenuTick.Add_Click({ Set-QueueTicks @($ui.QueueGrid.SelectedItems | ForEach-Object { $_.Row }) $true })
-$ui.MenuUntick.Add_Click({ Set-QueueTicks @($ui.QueueGrid.SelectedItems | ForEach-Object { $_.Row }) $false })
-$ui.MenuRemove.Add_Click({ Remove-Chosen @($ui.QueueGrid.SelectedItems | ForEach-Object { $_.Row.Link }) })
+$ui.MenuTick.Add_Click({ Set-QueueTicks @(Get-Selected) $true })
+$ui.MenuUntick.Add_Click({ Set-QueueTicks @(Get-Selected) $false })
+$ui.MenuRemove.Add_Click({ Remove-Links @(Get-Selected | ForEach-Object { $_.Link }) })
+# Right-clicking a row outside the selection selects it, so the menu acts on it.
+$ui.QueueGrid.Add_PreviewMouseRightButtonDown({
+    $e = $_.OriginalSource
+    while ($e -and $e -isnot [Windows.Controls.DataGridRow]) { $e = if ($e -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($e) } }
+    if ($e -and -not $e.IsSelected) { $this.UnselectAll(); $e.IsSelected = $true }
+})
 $ui.RemoveButton.Add_Click({ Remove-Chosen })
 $ui.ClearButton.Add_Click({
     $l = @($queueTable.Rows | Where-Object { $_.Status -eq 'Done' } | ForEach-Object { $_.Link })
@@ -997,6 +1118,7 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if ($admin) { $ui.AdminBar.Visibility = 'Visible' }
 # The desktop runs without administrator rights, so what it opens does too.
 $ui.AdminButton.Add_Click({
+    if ($script:download) { Set-Status 'Press Stop first, then Reopen normally. The download carries on from the same place.'; return }
     $bat = Join-Path $scriptDir 'sbs_gui.bat'
     try {
         $desk = (New-Object -ComObject Shell.Application).Windows().FindWindowSW(0, 0, 8, [ref]0, 1)
@@ -1011,9 +1133,11 @@ $timer.Add_Tick({ try { Receive-Children } catch { Add-Log "Problem: $_"; Set-St
 
 # ---------------------------------------------------------------- start
 if (Test-Path -LiteralPath $namesFile) {
-    foreach ($l in [IO.File]::ReadAllLines($namesFile, $utf8)) { $k, $v = $l -split "`t", 2; if ($v) { $names[$k] = $v } }
+    foreach ($l in @(Read-Lines $namesFile)) { $k, $v = $l -split "`t", 2; if ($v) { $names[$k] = $v } }
 }
-Read-Archive
+Get-ChildItem -Path (Join-Path $scriptDir 'sbs_gui_*.tmp') -ErrorAction SilentlyContinue |     # left by a crash
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue
+Update-Have
 Read-Queue
 Read-Settings
 Read-NewTitles

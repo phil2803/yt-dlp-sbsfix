@@ -13,5 +13,6 @@ __pycache__/
 sbs_login.xml
 sbs_gui_*.tmp
 sbs_gui_names.txt
+sbs_gui_progress.txt
 sbs_queue.txt.new
 *.bak

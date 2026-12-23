@@ -106,7 +106,8 @@ you can switch between the two.
   A film or single episode goes straight into the queue. A series, collection, program,
   playlist or channel opens a list, so you can tick the episodes you want.
 - **What's new:** search, tick and add recent SBS titles. F5 reads SBS again (a minute or two).
-- **Queue:** Start, Stop, reorder and remove. Stop, then Start, carries on where it left off.
+- **Queue:** Start, Stop, reorder and remove, even while it is downloading. Stop, then Start,
+  carries on where it left off, and the bar shows how far each unfinished item got.
 - **Settings:** output folders, and your SBS login if it isn't already in `download_sbs.ps1`.
   A login saved here is encrypted by Windows for your user on that PC.
 - **Keys:** Ins or Space ticks the selected rows, Shift+click selects a range, Del removes from
