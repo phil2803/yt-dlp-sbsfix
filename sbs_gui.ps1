@@ -16,6 +16,13 @@ trap {
     exit 1
 }
 
+# Gives the window its own taskbar button instead of PowerShell's, so it can be
+# pinned. A shortcut for pinning needs the same ID (System.AppUserModel.ID).
+try {
+    Add-Type -Namespace SbsGui -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);'
+    [void][SbsGui.Shell]::SetCurrentProcessExplicitAppUserModelID('phil2803.SbsDownloader')
+} catch { }
+
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $queueFile = Join-Path $scriptDir "sbs_queue.txt"
 $runFile   = Join-Path $scriptDir "sbs_gui_run_$PID.tmp"
@@ -120,6 +127,7 @@ function Read-Lines($path, $encoding = $utf8) {
               <ComboBoxItem Content="Last 6 months" Tag="183"/>
               <ComboBoxItem Content="Last year" Tag="366"/>
               <ComboBoxItem Content="Any date" Tag="0"/>
+              <ComboBoxItem Content="Coming up" Tag="-1"/>
             </ComboBox>
             <CheckBox x:Name="OlderBox" IsChecked="True" Margin="16,0,0,0" VerticalAlignment="Center"
               Content="Include _older series SBS lists as recently added"
@@ -241,6 +249,8 @@ function Read-Lines($path, $encoding = $utf8) {
 </Window>
 '@
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$iconFile = Join-Path $scriptDir 'sbs_gui.ico'
+if (Test-Path -LiteralPath $iconFile) { try { $window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$iconFile, 'None', 'OnLoad') } catch { } }
 $ui = @{}
 foreach ($n in $xaml.SelectNodes("//*[@*[local-name()='Name' and namespace-uri()='http://schemas.microsoft.com/winfx/2006/xaml']]")) {
     $name = $n.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')
@@ -279,6 +289,8 @@ $lastError  = ''
 $lastFolder = ''
 $secret     = ''
 $refreshing = $false
+$upcoming   = @{}                                 # link -> its row in What's new, if not available yet
+$showingUp  = $false
 
 # How far each unfinished download got, so the bar is right after a restart.
 $progressFile = Join-Path $scriptDir 'sbs_gui_progress.txt'
@@ -293,14 +305,17 @@ function Save-Progress($link, [int]$pct) {
     if ($pct) { $progress[$link] = $pct } else { $progress.Remove($link) }
     try { [IO.File]::WriteAllLines($progressFile, [string[]]@($progress.Keys | ForEach-Object { "$_`t$($progress[$_])" })) } catch { }
 }
+function Get-StartText($link) { return "Available from $($upcoming[$link].Date.ToString('ddd d MMM, h:mm tt'))" }
 # Status, bar and details for a link that is not downloading.
 function Get-RestState($link) {
     if (Test-Have $link) { return 'Done', 100, 'Already downloaded' }
+    if ($upcoming[$link]) { return 'Waiting', 0, (Get-StartText $link) }
     $n = [int]$progress[$link]
     if ($n) { return 'Waiting', $n, "$n% done, Start carries on from here" }
     return 'Waiting', 0, ''
 }
-function Set-Status($text) { $ui.StatusText.Text = $text }
+$statusAt   = Get-Date                             # when the bottom line last changed
+function Set-Status($text) { $ui.StatusText.Text = $text; $script:statusAt = Get-Date }
 function Add-Log($text) {
     if ($ui.LogBox.LineCount -gt 3000) { $ui.LogBox.Clear() }
     $ui.LogBox.AppendText("$text`r`n")
@@ -312,6 +327,7 @@ function Update-Buttons {
     $ui.RefreshButton.IsEnabled = -not $script:refreshing
     $ui.CancelButton.Visibility = if ($script:expanding) { 'Visible' } else { 'Collapsed' }
     $ui.BusyBar.Visibility = if ($children.Count) { 'Visible' } else { 'Hidden' }
+    if (-not $script:refreshing) { $ui.BusyBar.IsIndeterminate = $true }
 }
 
 # ---------------------------------------------------------------- links
@@ -654,7 +670,7 @@ function Set-Row($link, $values) {
 # download_sbs.ps1, so items can be added, moved and removed while it works.
 # (ABC Listen goes in batches: the script may fetch those several at a time.)
 function Get-Site($link) { if ($link -match 'youtube\.com|youtu\.be') { 'youtube' } elseif ($link -match 'sbs\.com\.au') { 'sbs' } else { '' } }
-function Test-Ready($r) { return ($r.Status -eq 'Waiting' -and -not $tried[$r.Link] -and -not $paused[(Get-Site $r.Link)]) }
+function Test-Ready($r) { return ($r.Status -eq 'Waiting' -and -not $upcoming[$r.Link] -and -not $tried[$r.Link] -and -not $paused[(Get-Site $r.Link)]) }
 
 # What to download next, and the queue lines to give the script: the folder
 # lines above it, the DEST in force there, then the link.
@@ -708,21 +724,23 @@ function Complete-Item($link, [string]$status, [string]$why, [switch]$NoRead) {
 function Start-Download {
     if ($script:download) { return }
     Sync-Queue
+    Update-Upcoming
     if (-not (Test-Path -LiteralPath (Join-Path $scriptDir 'yt-dlp.exe'))) { Set-Status "yt-dlp.exe is not in $scriptDir. The README says where to get it."; return }
-    $sbs = $false; $any = $false
+    $sbs = $false; $any = $false; $later = $false
     foreach ($r in $queueTable.Rows) {
         if ($r.Status -notin 'Waiting', 'Failed', 'Stopped') { continue }
+        if ($upcoming[$r.Link]) { $r.Detail = Get-StartText $r.Link; $later = $true; continue }
         $any = $true
         if ((Get-Site $r.Link) -eq 'sbs') { $sbs = $true }
     }
-    if (-not $any) { Set-Status 'Nothing is waiting in the queue.'; return }
+    if (-not $any) { Set-Status $(if ($later) { 'Nothing to download yet. Details shows when each one is available.' } else { 'Nothing is waiting in the queue.' }); return }
     if ($sbs -and -not (Get-Login) -and -not (Test-ScriptLogin)) {
         $ui.SettingsTab.IsSelected = $true
         Set-Status 'SBS needs a free On Demand login. Fill it in here, press Save login, then Start again.'
         return
     }
     foreach ($r in $queueTable.Rows) {
-        if ($r.Status -in 'Waiting', 'Failed', 'Stopped') { $r.Status = 'Waiting'; $r.Pct = [int]$progress[$r.Link]; $r.Detail = '' }
+        if ($r.Status -in 'Waiting', 'Failed', 'Stopped' -and -not $upcoming[$r.Link]) { $r.Status = 'Waiting'; $r.Pct = [int]$progress[$r.Link]; $r.Detail = '' }
     }
     $tried.Clear(); $paused.Clear(); $script:stopping = $false
     Start-NextDownload
@@ -730,10 +748,12 @@ function Start-Download {
 # Starts the next waiting item, or says how it all went.
 function Start-NextDownload {
     try { Sync-Queue } catch { Add-Log "Could not read sbs_queue.txt: $($_.Exception.Message)" }
+    Update-Upcoming
     $next = Get-NextItems
     if (-not $next) {
         $f = @($queueTable.Rows | Where-Object { $tried[$_.Link] -and $_.Status -eq 'Failed' }).Count
-        $say = @(if ($f) { "Finished, but $f failed. Press Start to try again." } elseif (-not $paused.Count) { 'All downloads finished.' }) + @($paused.Values)
+        $later = @($queueTable.Rows | Where-Object { $_.Status -eq 'Waiting' -and $upcoming[$_.Link] }).Count
+        $say = @(if ($f) { "Finished, but $f failed. Press Start to try again." } elseif (-not $paused.Count) { 'All downloads finished.' }) + @($paused.Values) + @(if ($later) { "$later not available yet." })
         Set-Status ($say -join ' ')
         return
     }
@@ -836,18 +856,38 @@ function Update-NewFilter {
         $parts += "Title LIKE '%$safe%'"
     }
     $days = [int]$ui.PeriodBox.SelectedItem.Tag
-    if ($days) {
+    $up = $days -lt 0
+    $now = (Get-Date).ToString('MM/dd/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $parts += "Date $(if ($up) { '>' } else { '<=' }) #$now#"
+    $ui.OlderBox.IsEnabled = -not $up
+    if ($up -ne $script:showingUp) {                  # soonest first, or newest first
+        $script:showingUp = $up
+        foreach ($c in $ui.NewGrid.Columns) { $c.SortDirection = $null }
+        $ui.NewGrid.Items.SortDescriptions.Clear()
+        $newTable.DefaultView.Sort = if ($up) { 'Date ASC, Title ASC' } else { 'Date DESC, Title ASC' }
+    }
+    if ($days -gt 0) {
         $since = (Get-Date).AddDays(-$days).ToString('MM/dd/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         $p = "Date >= #$since#"
-        if ($ui.OlderBox.IsChecked) { $p = "($p OR (Note <> '' AND Kind = 'Series'))" }
+        if ($ui.OlderBox.IsChecked) { $p = "($p OR (Note = 'Recently added' AND Kind = 'Series'))" }
         $parts += $p
     }
     $newTable.DefaultView.RowFilter = $parts -join ' AND '
     Update-NewCount
 }
+# Titles that have become available since the list was read.
+function Update-Upcoming {
+    $now = Get-Date; $started = $false
+    foreach ($l in @($upcoming.Keys)) {
+        if ($upcoming[$l].Date -gt $now) { continue }
+        $upcoming[$l].Note = ''; $upcoming.Remove($l); $started = $true
+        Set-Row $l @{ Detail = '' }
+    }
+    if ($started) { Update-NewFilter }
+}
 function Update-NewCount {
     if (-not $newTable.Rows.Count) { $ui.NewCount.Text = 'No list yet. Press Refresh; it takes a minute or two.'; return }
-    $ui.NewCount.Text = "$($newTable.DefaultView.Count) shown, $(@(Get-Ticked $newTable).Count) ticked. Read from SBS $((Get-Item -LiteralPath $cacheFile).LastWriteTime.ToString('d MMM h:mm tt'))"
+    $ui.NewCount.Text = "$($newTable.DefaultView.Count) $(if ($script:showingUp) { 'coming up' } else { 'shown' }), $(@(Get-Ticked $newTable).Count) ticked. Read from SBS $((Get-Item -LiteralPath $cacheFile).LastWriteTime.ToString('d MMM h:mm tt'))"
 }
 function Read-NewTitles {
     if (-not (Test-Path -LiteralPath $cacheFile)) { Update-NewCount; return }
@@ -855,13 +895,15 @@ function Read-NewTitles {
     catch { $ui.NewCount.Text = 'The saved list is damaged. Press Refresh to read SBS again.'; return }
     $now = Get-Date
     $newTable.BeginLoadData()
-    $newTable.Rows.Clear()
+    $newTable.Rows.Clear(); $upcoming.Clear()
     foreach ($t in $items) {
         $start = $t.Start
         if ($start -isnot [datetime]) { $start = [datetime]::Parse($start, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
         $start = $start.ToLocalTime()
-        if ($start -gt $now) { continue }             # listed, but not available yet
-        [void]$newTable.Rows.Add($false, $start, $t.Title, $t.Kind, "$($t.Year)", $(if ($t.Recent) { 'Recently added' } else { '' }), $t.Link)
+        $soon = $start -gt $now                       # listed, but not available yet
+        $note = if ($soon) { "Starts $($start.ToString('h:mm tt'))" } elseif ($t.Recent) { 'Recently added' } else { '' }
+        $row = $newTable.Rows.Add($false, $start, $t.Title, $t.Kind, "$($t.Year)", $note, $t.Link)
+        if ($soon) { $upcoming[$t.Link] = $row }
     }
     $newTable.EndLoadData()
     Update-NewFilter
@@ -870,6 +912,15 @@ function Read-NewTitles {
 function Confirm-Refresh($when) {
     $a = [Windows.MessageBox]::Show($window, "The list was read from SBS at $($when.ToString('h:mm tt')).`n`nReading it again sends SBS about 600 requests, and it can block you for a few hours if that happens too often. Read it again now?", 'SBS downloader', 'YesNo', 'Question', 'No')
     return ($a -eq 'Yes')
+}
+# list_sbs.ps1 prints "PROGRESS round done total" as it goes.
+function Show-Refresh([int]$round, [int]$done, [int]$total) {
+    $ui.BusyBar.IsIndeterminate = $false
+    $ui.BusyBar.Value = 100 * $done / [Math]::Max($total, 1)
+    # Leave a download's line alone, and give any other message time to be read.
+    if ($script:download) { return }
+    if ($ui.StatusText.Text -notlike 'Reading SBS*' -and ((Get-Date) - $script:statusAt).TotalSeconds -lt 6) { return }
+    Set-Status "Reading SBS collections, round $round of 3: $done of $total"
 }
 function Start-Refresh {
     if ($script:refreshing) { return }
@@ -881,13 +932,15 @@ function Start-Refresh {
     $script:refreshFrom = Get-Date
     Set-Status 'Reading SBS (a minute or two)...'
     [void](Start-Script 'list_sbs.ps1' @('-Days', '0', '-NoOpen', '-Refresh', '-CacheOnly') @{} {
-        param($line) Add-Log $line; $script:refreshSaid += $line
+        param($line)
+        if ($line -match '^PROGRESS (\d+) (\d+) (\d+)$') { Show-Refresh $matches[1] $matches[2] $matches[3]; return }
+        Add-Log $line; $script:refreshSaid += $line
     } {
         param($code)
         $script:refreshing = $false
         if ($code -eq 0 -and (Test-Path -LiteralPath $cacheFile) -and (Get-Item -LiteralPath $cacheFile).LastWriteTime -ge $script:refreshFrom.AddSeconds(-2)) {
             Read-NewTitles
-            Set-Status "Read $($newTable.Rows.Count) titles from SBS."
+            Set-Status "Read $($newTable.Rows.Count - $upcoming.Count) titles from SBS, and $($upcoming.Count) coming up."
         } elseif ($script:refreshSaid -match 'refusing requests') {
             Set-Status 'SBS is refusing requests for now, usually because too many were sent. Try again in a few hours. The old list is kept.'
         } else { Set-Status 'SBS could not be read completely, so the old list is kept. The log on the Queue tab has the details.' }
@@ -985,9 +1038,18 @@ $ui.RefreshButton.Add_Click({ Start-Refresh })
 $ui.NewAddButton.Add_Click({
     $l = @(Get-Ticked $newTable)
     if (-not $l.Count) { Set-Status 'Tick some titles first (Ins ticks the selected ones).'; return }
+    Update-Upcoming
     foreach ($r in $newTable.Rows) { if ($r.Tick) { Save-Name $r.Link $r.Title; $r.Tick = $false } }
     Update-NewCount
-    Add-Links $l
+    # A film can wait in the queue, but a series has no episodes to list until it starts.
+    $soon = @($l | Where-Object { $upcoming[$_] -and $upcoming[$_].Kind -eq 'Series' })
+    $l = @($l | Where-Object { $soon -notcontains $_ })
+    if ($l.Count) { Add-Links $l }
+    if ($soon.Count) {
+        $say = "$($upcoming[$soon[0]].Title) has no episodes yet. $(Get-StartText $soon[0]), so add it then."
+        if ($soon.Count -gt 1) { $say = "$($soon.Count) series have no episodes yet. Add them once they start." }
+        Set-Status $(if ($l.Count) { "$($ui.StatusText.Text) $say" } else { $say })
+    }
 })
 function Open-Selected { if ($ui.NewGrid.SelectedItem) { Start-Process $ui.NewGrid.SelectedItem.Row.Link } }
 $ui.NewOpenButton.Add_Click({ Open-Selected })
@@ -1102,7 +1164,7 @@ $window.Add_PreviewDragOver({
     $_.Handled = $true
 })
 $window.Add_PreviewDrop({ $_.Handled = $true; Add-Links @(Get-DroppedLinks $_.Data) })
-$window.Add_Activated({ Sync-Queue })
+$window.Add_Activated({ Sync-Queue; Update-Upcoming })
 $window.Add_Closing({
     if ($script:download) {
         $a = [Windows.MessageBox]::Show($window, "A download is running. Stop it and close?`n`nIt carries on from the same place next time.", 'SBS downloader', 'YesNo', 'Question')
@@ -1138,9 +1200,9 @@ if (Test-Path -LiteralPath $namesFile) {
 Get-ChildItem -Path (Join-Path $scriptDir 'sbs_gui_*.tmp') -ErrorAction SilentlyContinue |     # left by a crash
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue
 Update-Have
+Read-NewTitles                                     # first, so the queue knows what is not available yet
 Read-Queue
 Read-Settings
-Read-NewTitles
 $newTable.DefaultView.Sort = 'Date DESC, Title ASC'
 Update-PickCount
 Update-Buttons

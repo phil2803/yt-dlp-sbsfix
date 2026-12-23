@@ -132,6 +132,7 @@ if (-not $titles) {
             $results += $r
             foreach ($l in $r.Links) { if (-not $known[$l]) { $known[$l] = $true; $next += $l } }
             Write-Progress -Activity "Reading SBS collections, round $round" -Status "$n of $($todo.Count)" -PercentComplete (100 * $n / $todo.Count)
+            if ($CacheOnly) { Write-Host "PROGRESS $round $n $($todo.Count)" }     # for sbs_gui.ps1
         }
         Write-Host "  Round ${round}: read $($todo.Count)"
         $todo = $next
