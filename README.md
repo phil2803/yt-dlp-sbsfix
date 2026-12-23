@@ -72,7 +72,7 @@ SBS now requires a (free) SBS On Demand account, so pass `-u EMAIL -p PASSWORD`
 
 The scripts are Windows only, but the SBS plugin works with yt-dlp on any system. Mac
 users on Whirlpool [have the plugin working](https://whrl.pl/RgYqgQ). The Homebrew steps below
-have only been checked on Linux so far, so please open an issue to say how you go.
+haven't been tried on a Mac yet, so please open an issue to say how you go.
 
 If you installed yt-dlp in `/usr/local/bin` without Homebrew, follow
 [GBDesk's Mac steps](https://whrl.pl/RgYqid) instead.
