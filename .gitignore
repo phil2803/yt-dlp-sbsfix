@@ -5,6 +5,8 @@
 sbs_queue.txt
 bbc_queue.txt
 downloaded.txt
+sbs_list.txt
+sbs_cache.json
 *.conf
 .netrc
 __pycache__/

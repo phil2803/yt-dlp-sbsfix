@@ -75,6 +75,7 @@ SBS now requires a (free) SBS On Demand account, so pass `-u EMAIL -p PASSWORD`
 | `download_sbs.ps1` | Main downloader. Works through `sbs_queue.txt` (SBS / iView / ABC Listen / YouTube), skips anything already in `downloaded.txt`, retries failures, sorts output into show folders. Drops any WireGuard tunnel first, since SBS/iView are Australia-only. |
 | `download_bbc.ps1` | BBC downloader. Brings up a UK WireGuard tunnel, **checks you really are on a UK IP**, runs `bbc_queue.txt`, then drops the tunnel. |
 | `scrape_sbs.ps1` | Expands a series/show page into individual episode URLs and appends them to the right queue. Handles SBS series pages (yt-dlp can't), every season of an iView show (via ABC's API), every episode of an ABC Listen program, and BBC `/episodes/` pages. |
+| `list_sbs.ps1` | Lists what's new on SBS On Demand, with dates and links, for the period you choose. |
 | `menu.bat` | Optional one-key menu for all of the above. |
 | `yt-dlp-plugins\sbsfix` | The SBS fix plugin (see above). |
 
@@ -107,6 +108,21 @@ SBS now requires a (free) SBS On Demand account, so pass `-u EMAIL -p PASSWORD`
    because WireGuard needs it).
 
 Or just run `menu.bat`.
+
+### What's new on SBS
+
+Run `list_sbs.ps1` (or press L in the menu). Choose how far back to look, from 2 days to a year
+or everything, and optionally type a word to search the titles for. It writes `sbs_list.txt`,
+newest first, with a link under each title. Paste the links you want into `scrape_sbs.ps1`.
+
+- Reading SBS takes a minute or two. The titles are then kept in `sbs_cache.json` for 12 hours, so
+  asking again for another period or word is instant. `list_sbs.ps1 -Refresh` reads SBS again, but
+  don't do that repeatedly: SBS temporarily blocks an address that sends too many requests.
+- A series with a new season keeps the date it first appeared, so older series in SBS's own
+  "Recently Added" collection are listed separately at the end.
+- SBS has no complete list any more. This merges its collections and browse pages, so a title that
+  is in none of them won't show up.
+- To skip the questions: `list_sbs.ps1 -Days 7 -Find "crime"`.
 
 If Windows says "running scripts is disabled", run them as
 `powershell -ExecutionPolicy Bypass -File download_sbs.ps1`.
