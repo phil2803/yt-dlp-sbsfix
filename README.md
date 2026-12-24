@@ -1,5 +1,13 @@
 # SBS / ABC iView / BBC iPlayer downloader (Windows)
 
+## Download
+
+**[Download sbsdownloader.zip](https://github.com/phil2803/yt-dlp-sbsfix/releases/latest/download/sbsdownloader.zip)**
+
+Unzip it into a folder and open `sbs_gui.bat`. It fetches the other programs it needs.
+
+## What it does
+
 A small set of PowerShell scripts around the **official [yt-dlp](https://github.com/yt-dlp/yt-dlp)**
 that download full episodes (with English subtitles) from **SBS On Demand**, **ABC iView**,
 **BBC iPlayer** and **YouTube** into `.mkv` files, sorted into per-show folders. It also
@@ -7,9 +15,6 @@ saves **ABC Listen** radio and podcast episodes as `.mp3`.
 
 It also includes **`sbsfix`, a yt-dlp plugin that makes SBS On Demand work again** on the
 official yt-dlp release.
-
-**[Download sbsdownloader.zip](https://github.com/phil2803/yt-dlp-sbsfix/releases/latest/download/sbsdownloader.zip)**,
-unzip it into a folder, and open `sbs_gui.bat`. It fetches the other programs it needs.
 
 ## Why the SBS plugin?
 
@@ -168,8 +173,9 @@ This also fixes videos coming out short after a download was cut off and restart
    $sbsUser = "YOUR_SBS_EMAIL"
    $sbsPass = "YOUR_SBS_PASSWORD"
    ```
-4. The window has its output folders on the Settings tab. For the menu, copy `sbs_queue.example.txt` to `sbs_queue.txt` and `bbc_queue.example.txt` to
-   `bbc_queue.txt`, then set your output folders in the first lines.
+4. **Where to save:** in the window, choose folders on the Settings tab. The menu makes
+   `sbs_queue.txt` and `bbc_queue.txt` the first time it runs, with the folders at the top.
+   Press 4 or 5 in the menu to change them.
 5. **BBC only:** install [WireGuard](https://www.wireguard.com/install/), get a UK server
    `.conf` from your VPN provider's manual-setup page, and set its path in `download_bbc.ps1`:
    ```powershell

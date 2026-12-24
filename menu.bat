@@ -22,6 +22,32 @@ if defined need (
   if errorlevel 2 (echo.) else (echo. & pause)
 )
 
+rem The first time, make the two queue files.
+if not exist "sbs_queue.txt" (
+  >"sbs_queue.txt" (
+    echo # Links to download from SBS, iView, ABC Listen and YouTube, one per line.
+    echo # Lines that start with # are ignored.
+    echo #
+    echo # Videos go to D:\video, or to your Videos folder if there is no D: drive.
+    echo # To choose a folder yourself, edit its line here and remove the # at the start.
+    echo # sbstv     = D:\video\sbs\tv
+    echo # sbsmovies = D:\video\sbs\movies
+    echo # iview     = D:\video\iview
+    echo # youtube   = D:\video\youtube
+    echo # abclisten = D:\audio\abc listen
+    echo # default   = D:\video\misc
+    echo.
+  )
+)
+if not exist "bbc_queue.txt" (
+  >"bbc_queue.txt" (
+    echo # Links to download from BBC iPlayer, one per line. This needs a UK VPN.
+    echo # To choose the folder yourself, edit this line and remove the # at the start.
+    echo # bbc = D:\video\bbc
+    echo.
+  )
+)
+
 :menu
 cls
 echo.
