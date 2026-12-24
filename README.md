@@ -8,6 +8,9 @@ saves **ABC Listen** radio and podcast episodes as `.mp3`.
 It also includes **`sbsfix`, a yt-dlp plugin that makes SBS On Demand work again** on the
 official yt-dlp release.
 
+**[Download sbsdownloader.zip](https://github.com/phil2803/yt-dlp-sbsfix/releases/latest/download/sbsdownloader.zip)**,
+unzip it into a folder, and open `sbs_gui.bat`. It fetches the other programs it needs.
+
 ## Why the SBS plugin?
 
 SBS switched off the old public SMIL API, so stock yt-dlp fails on every SBS video with
@@ -119,12 +122,16 @@ you can switch between the two.
 - **Keys:** Ins or Space ticks the selected rows, Shift+click selects a range, Del removes from
   the queue, and Alt shows the letter for each button.
 - **Find a download:** select it in the queue and press **Open folder**. The file is highlighted.
+- **Updates:** once a day, when it opens, it looks for a newer yt-dlp and a newer version of this
+  downloader. It only says something if there is one. **Update yt-dlp** does it for you.
+- **Help (F1):** the steps, the keys, what to do when something fails, and the version you have.
 
 Windows blocks dragging from a browser onto a window that is running as administrator. If that
 happens, the window says so and offers to reopen normally. BBC needs a VPN, so it is only in the menu.
 
-**Already using an older copy?** Copy the new files over the old ones, all of them, because the
-window needs the updated scripts. Your queue and `downloaded.txt` are kept, but
+**Already using an older copy?** Unzip the new
+[sbsdownloader.zip](https://github.com/phil2803/yt-dlp-sbsfix/releases/latest/download/sbsdownloader.zip)
+over the old files, all of them, because the window needs the updated scripts. Your queue and `downloaded.txt` are kept, but
 `download_sbs.ps1` is replaced, so put your SBS login and any changes of your own back in.
 This also fixes videos coming out short after a download was cut off and restarted.
 
@@ -138,23 +145,30 @@ This also fixes videos coming out short after a download was cut off and restart
 | `list_sbs.ps1` | Lists what's new on SBS On Demand, with dates and links, for the period you choose. |
 | `list_iview.ps1` | Reads what's new on ABC iView for the window version. |
 | `sbs_gui.bat`, `sbs_gui.ps1`, `sbs_gui.ico` | The window version (see above). |
+| `get_tools.ps1` | Fetches yt-dlp, ffmpeg and Deno from their official pages if they are missing, and looks for updates. The window and the menu run it for you. |
 | `menu.bat` | Optional one-key menu for all of the above. |
 | `yt-dlp-plugins\sbsfix` | The SBS fix plugin (see above). |
 
 ### Setup
 
-1. Download this repo into a folder.
-2. Put these in the same folder (they aren't included here):
-   - [`yt-dlp.exe`](https://github.com/yt-dlp/yt-dlp/releases/latest)
-   - `ffmpeg.exe` and `ffprobe.exe` (for example from
-     [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds/releases))
-   - `deno.exe` (only for YouTube): [denoland/deno releases](https://github.com/denoland/deno/releases)
-3. **SBS only:** open `download_sbs.ps1` and fill in your SBS On Demand login near the top:
+1. Download **[sbsdownloader.zip](https://github.com/phil2803/yt-dlp-sbsfix/releases/latest/download/sbsdownloader.zip)**
+   and unzip all of it into a folder of its own.
+2. Open `sbs_gui.bat` (the window) or `menu.bat` (the menu). The first time, it offers to download
+   the programs it needs, about 180 MB. Say yes and they go into the same folder:
+   - `yt-dlp.exe` from [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/latest)
+   - `ffmpeg.exe` and `ffprobe.exe` from [gyan.dev](https://github.com/GyanD/codexffmpeg/releases/latest),
+     one of the Windows builds that [ffmpeg.org](https://ffmpeg.org/download.html) links to
+   - `deno.exe` (only for YouTube) from [Deno](https://github.com/denoland/deno/releases/latest)
+
+   Each download is checked against the SHA-256 that GitHub lists for it, and is thrown away if it
+   doesn't match. Programs you already have are left alone. You can also put them in the folder yourself.
+3. **SBS only:** in the window, fill in your SBS On Demand login on the Settings tab. For the menu,
+   open `download_sbs.ps1` and fill it in near the top:
    ```powershell
    $sbsUser = "YOUR_SBS_EMAIL"
    $sbsPass = "YOUR_SBS_PASSWORD"
    ```
-4. Copy `sbs_queue.example.txt` to `sbs_queue.txt` and `bbc_queue.example.txt` to
+4. The window has its output folders on the Settings tab. For the menu, copy `sbs_queue.example.txt` to `sbs_queue.txt` and `bbc_queue.example.txt` to
    `bbc_queue.txt`, then set your output folders in the first lines.
 5. **BBC only:** install [WireGuard](https://www.wireguard.com/install/), get a UK server
    `.conf` from your VPN provider's manual-setup page, and set its path in `download_bbc.ps1`:

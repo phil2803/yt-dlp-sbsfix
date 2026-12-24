@@ -7,6 +7,7 @@
 #   list_sbs.ps1      reads what's new on SBS
 #   list_iview.ps1    reads what's new on iView
 #   download_sbs.ps1  downloads the queue (sbs_queue.txt)
+#   get_tools.ps1     fetches yt-dlp, ffmpeg and deno if they are missing
 # BBC needs a UK VPN, so it stays in the menu.
 #
 # Keep this file plain ASCII: PowerShell 5.1 misreads anything else.
@@ -100,6 +101,13 @@ function Read-Lines($path, $encoding = $utf8) {
         <Button x:Name="AdminButton" DockPanel.Dock="Right" Margin="8,0,0,0" Content="Reopen nor_mally"/>
         <TextBlock TextWrapping="Wrap" VerticalAlignment="Center"
           Text="This window is running as administrator, so Windows blocks links dragged from your browser. Ctrl+V still works."/>
+      </DockPanel>
+    </Border>
+    <Border x:Name="UpdateBar" DockPanel.Dock="Top" Background="#DFF0FF" Padding="10,6" Margin="0,0,0,10" Visibility="Collapsed">
+      <DockPanel>
+        <Button x:Name="UpdateAppButton" DockPanel.Dock="Right" Margin="8,0,0,0" Content="Open download page (_b)"/>
+        <Button x:Name="UpdateYtButton" DockPanel.Dock="Right" Margin="8,0,0,0" Content="Update _yt-dlp"/>
+        <TextBlock x:Name="UpdateText" TextWrapping="Wrap" VerticalAlignment="Center"/>
       </DockPanel>
     </Border>
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
@@ -262,6 +270,35 @@ function Read-Lines($path, $encoding = $utf8) {
           </StackPanel>
         </ScrollViewer>
       </TabItem>
+      <TabItem x:Name="HelpTab" Header="_Help" Padding="14,5">
+        <ScrollViewer x:Name="HelpScroll" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="16" MaxWidth="760" HorizontalAlignment="Left">
+            <TextBlock Text="How to use it" FontWeight="SemiBold" Margin="0,0,0,4"/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,4" Text="1. On the Settings tab, choose where to save. For SBS, fill in your free On Demand login too."/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,4" Text="2. Drag a link from your browser onto this window, or copy it and press Ctrl+V. You can also tick titles under What's new and add them. For a series, you choose the episodes."/>
+            <TextBlock TextWrapping="Wrap" Text="3. On the Queue tab, press Start downloading. If you stop or close the window, it carries on from the same place next time."/>
+            <TextBlock Text="Keys" FontWeight="SemiBold" Margin="0,20,0,4"/>
+            <Grid x:Name="KeyGrid">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            </Grid>
+            <TextBlock Text="If something goes wrong" FontWeight="SemiBold" Margin="0,20,0,4"/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,4" Text="Downloads that used to work now fail: press Check for updates now, below. A newer yt-dlp is often the fix."/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,4" Text="YouTube says to sign in to confirm you're not a bot: it has had too many requests from you. Leave it for a few hours."/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,4" Text="SBS and iView only work in Australia, so turn off any VPN. BBC iPlayer needs a UK VPN and is only in menu.bat."/>
+            <TextBlock TextWrapping="Wrap" Text="For anything else, the log at the bottom of the Queue tab shows what happened."/>
+            <TextBlock Text="About" FontWeight="SemiBold" Margin="0,20,0,4"/>
+            <TextBlock x:Name="VersionText" TextWrapping="Wrap" Margin="0,0,0,4" Text="Looks for newer versions once a day, when it opens."/>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Foreground="#5A6068"
+              Text="By phil2803. The SBS fix is by 0xvd. It uses yt-dlp, FFmpeg and Deno, which belong to their own makers. Free to use, share and change. Only download what you are entitled to watch."/>
+            <WrapPanel>
+              <Button x:Name="CheckButton" Content="Check for _updates now" Margin="0,0,8,8"/>
+              <Button x:Name="GuideButton" Content="Full gui_de" Margin="0,0,8,8"/>
+              <Button x:Name="ReportButton" Content="_Report a problem" Margin="0,0,8,8"/>
+              <Button x:Name="CopyButton" Content="Copy _version details" Margin="0,0,8,8"/>
+            </WrapPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
     </TabControl>
   </DockPanel>
 </Window>
@@ -309,6 +346,12 @@ $secret     = ''
 $refreshing = $false
 $upcoming   = @{}                                 # link -> its row in What's new, if not available yet
 $showingUp  = $false
+$fetcher    = $null                                # the get_tools.ps1 now running
+$afterTools = $null                                # what to do once it has finished
+$updating   = $false                               # yt-dlp is being updated
+$checking   = $false                               # looking for newer versions
+$newer      = @{}                                  # yt-dlp / app -> the newer version that is out
+$noDeno     = $false                               # the offer to get deno was turned down
 
 # How far each unfinished download got, so the bar is right after a restart.
 $progressFile = Join-Path $scriptDir 'sbs_gui_progress.txt'
@@ -351,10 +394,12 @@ function Add-Log($text) {
     $ui.LogBox.ScrollToEnd()
 }
 function Update-Buttons {
-    $ui.StartButton.IsEnabled   = -not $script:download
+    $ui.StartButton.IsEnabled   = -not $script:download -and -not $script:fetcher
     $ui.StopButton.IsEnabled    = [bool]$script:download
     $ui.RefreshButton.IsEnabled = -not $script:refreshing
-    $ui.CancelButton.Visibility = if ($script:expanding) { 'Visible' } else { 'Collapsed' }
+    $ui.CheckButton.IsEnabled   = -not $script:checking -and -not $script:updating
+    $ui.UpdateYtButton.IsEnabled = -not $script:fetcher
+    $ui.CancelButton.Visibility = if ($script:expanding -or $script:fetcher) { 'Visible' } else { 'Collapsed' }
     $ui.BusyBar.Visibility = if ($children.Count) { 'Visible' } else { 'Hidden' }
     if (-not $script:refreshing) { $ui.BusyBar.IsIndeterminate = $true }
 }
@@ -599,6 +644,116 @@ function Stop-Script($child) {
     }
 }
 
+# ---------------------------------------------------------------- programs it needs
+function Get-MissingTools {
+    $f = Join-Path $scriptDir 'get_tools.ps1'
+    if (Test-Path -LiteralPath $f) { & $f -List }
+}
+# Offers to fetch the programs if one of $need is missing. True means carry on
+# now. If it is fetching them instead, $then runs when they are ready.
+function Confirm-Tools([string[]]$need, [scriptblock]$then) {
+    if ($script:updating) { Set-Status 'Still updating yt-dlp. Try again in a moment.'; return $false }
+    if ($script:fetcher) {
+        if ($then) { $script:afterTools = $then }
+        Set-Status 'Still getting the programs. This carries on when they are ready.'
+        return $false
+    }
+    $missing = @(Get-MissingTools)
+    if (-not @($missing | Where-Object { $need -contains $_.Name }).Count) { return $true }
+    $files = @($missing | ForEach-Object { $_.Files }) -join ', '
+    $mb = ($missing | Measure-Object MB -Sum).Sum
+    $a = [Windows.MessageBox]::Show($window, "Some programs the downloader needs are missing:`n$files`n`nDownload them now? It is about $mb MB. They come from their makers' own pages on GitHub, and each download is checked before it is used.", 'SBS downloader', 'YesNo', 'Question')
+    if ($a -ne 'Yes') { Set-Status "Not downloaded: $files. Press Start downloading to be asked again."; return $false }
+    $script:afterTools = $then
+    Start-Fetch
+    return $false
+}
+function Start-Fetch {
+    $script:fetchSaid = ''; $script:fetchStopped = $false
+    Set-Status 'Getting the programs...'
+    $script:fetcher = Start-Script 'get_tools.ps1' @('-Yes') @{} {
+        param($line)
+        if ($line -match '^PROGRESS (\d+) (\d+)$') { if (-not $script:fetchStopped) { Set-Status "Getting the programs: $($matches[1]) of $($matches[2]) MB" }; return }
+        Add-Log $line
+        if ($line -match '^ERROR: (.+)$') { $script:fetchSaid = $matches[1] }
+    } {
+        param($code)
+        $script:fetcher = $null
+        $then = $script:afterTools; $script:afterTools = $null
+        if ($script:fetchStopped) { Set-Status 'Stopped. Press Start downloading to be asked again.' }
+        elseif ($code -ne 0) { Set-Status "Could not get all the programs. $($script:fetchSaid)" }
+        else {
+            Set-Status 'The programs are ready.'
+            if ($then) { & $then }
+        }
+        if (Test-Path -LiteralPath (Join-Path $scriptDir 'yt-dlp.exe')) { Start-NextExpand } else { $toExpand.Clear() }
+    }
+    Update-Buttons
+}
+function Stop-Fetch {
+    if (-not $script:fetcher) { return }
+    $script:fetchStopped = $true
+    Set-Status 'Stopping...'
+    # Fetching runs nothing else, so it can be ended at once. An update runs yt-dlp.
+    if ($script:updating) { Stop-Script $script:fetcher } else { try { $script:fetcher.Proc.Kill() } catch { } }
+}
+
+# ---------------------------------------------------------------- updates
+# Looks for a newer yt-dlp and a newer version of this downloader. When the
+# window opens it only says something if there is one.
+function Start-UpdateCheck([switch]$Asked) {
+    if ($script:checking -or $script:updating -or -not (Test-Path -LiteralPath (Join-Path $scriptDir 'get_tools.ps1'))) { return }
+    $script:checking = $true; $script:checkAsked = [bool]$Asked; $script:checkSaid = ''; $script:here = @{}
+    $newer.Clear()
+    if ($Asked) { Set-Status 'Looking for newer versions...' }
+    $options = @('-Check') + @(if ($Asked) { '-Now' })
+    [void](Start-Script 'get_tools.ps1' $options @{} {
+        param($line)
+        if ($line -match '^HERE (\S+) (\S+)$') { $script:here[$matches[1]] = $matches[2] }
+        elseif ($line -match '^NEWER (\S+) (\S+)$') { $newer[$matches[1]] = $matches[2] }
+        elseif ($line -match '^ERROR: (.+)$') { $script:checkSaid = $matches[1] }
+    } {
+        param($code)
+        $script:checking = $false
+        Show-Updates
+        if (-not $script:checkAsked) { return }
+        if ($code -ne 0) { Set-Status "Could not look for newer versions. $($script:checkSaid)" }
+        elseif ($newer.Count) { Set-Status 'See the blue bar at the top.' }
+        else { Set-Status 'Everything is up to date.' }
+    })
+}
+function Show-Updates {
+    $y = $newer['yt-dlp']; $a = $newer['app']
+    $ui.UpdateText.Text = @(
+        if ($y) { "A newer yt-dlp is out ($y). Updating often fixes downloads that have stopped working." }
+        if ($a) { "Version $a of this downloader is out." }) -join ' '
+    $ui.UpdateYtButton.Visibility = if ($y) { 'Visible' } else { 'Collapsed' }
+    $ui.UpdateAppButton.Visibility = if ($a) { 'Visible' } else { 'Collapsed' }
+    $ui.UpdateBar.Visibility = if ($y -or $a) { 'Visible' } else { 'Collapsed' }
+    $v = @(if ($script:here['app']) { "This is version $($script:here['app'])." }) + @(if ($script:here['yt-dlp']) { "yt-dlp is $($script:here['yt-dlp'])." })
+    $ui.VersionText.Text = (@($v) + 'Looks for newer versions once a day, when it opens.') -join ' '
+}
+function Start-YtdlpUpdate {
+    if ($script:download -or $script:expanding) { Set-Status 'yt-dlp is in use. Update it when the download has finished, or press Stop first.'; return }
+    if ($script:fetcher) { return }
+    $script:updating = $true; $script:fetchStopped = $false; $script:fetchSaid = ''; $script:nowAt = ''
+    Set-Status 'Updating yt-dlp...'
+    $script:fetcher = Start-Script 'get_tools.ps1' @('-UpdateYtdlp') @{} {
+        param($line)
+        Add-Log $line
+        if ($line -match '^yt-dlp is now (\S+)\.$') { $script:nowAt = $matches[1] }
+        if ($line -match 'ERROR: (.+)$' -and -not $script:fetchSaid) { $script:fetchSaid = $matches[1] }
+    } {
+        param($code)
+        $script:fetcher = $null; $script:updating = $false
+        if ($script:fetchStopped) { Set-Status 'Stopped. yt-dlp was not updated.' }
+        elseif ($code -eq 0) { $script:here['yt-dlp'] = $script:nowAt; $newer.Remove('yt-dlp'); Show-Updates; Set-Status "yt-dlp is now $($script:nowAt)." }
+        else { Set-Status "yt-dlp could not be updated. $($script:fetchSaid)" }
+        Start-NextExpand
+    }
+    Update-Buttons
+}
+
 # ---------------------------------------------------------------- adding links
 function Add-Links($links) {
     $links = @($links | Where-Object { $_ })
@@ -622,10 +777,16 @@ function Add-Links($links) {
     if ($listing) { $msg += 'Finding episodes...' }
     if ($bad.Count) { $msg += $bad[0]; if ($bad.Count -gt 1) { $msg += "(and $($bad.Count - 1) more)" } }
     if ($msg.Count) { Set-Status ($msg -join ' ') }
-    Start-NextExpand
+    # Later, not now: it may ask a question, and the browser would freeze if that
+    # happened while a dragged link is being dropped.
+    [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{ Start-NextExpand })
 }
 function Start-NextExpand {
-    if ($script:expanding -or -not $toExpand.Count) { return }
+    if ($script:expanding -or $script:updating -or -not $toExpand.Count) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $scriptDir 'yt-dlp.exe')) -and -not (Confirm-Tools @('yt-dlp') $null)) {
+        if (-not $script:fetcher) { $toExpand.Clear() }
+        return
+    }
     $script:expanding = $toExpand[0]; $toExpand.RemoveAt(0)
     $script:lastScrape = ''
     if (Test-Path -LiteralPath $pickFile) { Remove-Item -LiteralPath $pickFile }
@@ -755,19 +916,25 @@ function Start-Download {
     if ($script:download) { return }
     Sync-Queue
     Update-Upcoming
+    if (-not (Confirm-Tools @('yt-dlp', 'ffmpeg') { Start-Download })) { return }
     if (-not (Test-Path -LiteralPath (Join-Path $scriptDir 'yt-dlp.exe'))) { Set-Status "yt-dlp.exe is not in $scriptDir. The README says where to get it."; return }
-    $sbs = $false; $any = $false; $later = $false
+    $sbs = $false; $any = $false; $later = $false; $youtube = $false
     foreach ($r in $queueTable.Rows) {
         if ($r.Status -notin 'Waiting', 'Failed', 'Stopped') { continue }
         if ($upcoming[$r.Link]) { $r.Detail = Get-StartText $r.Link; $later = $true; continue }
         $any = $true
         if ((Get-Site $r.Link) -eq 'sbs') { $sbs = $true }
+        if ((Get-Site $r.Link) -eq 'youtube') { $youtube = $true }
     }
     if (-not $any) { Set-Status $(if ($later) { 'Nothing to download yet. Details shows when each one is available.' } else { 'Nothing is waiting in the queue.' }); return }
     if ($sbs -and -not (Get-Login) -and -not (Test-ScriptLogin)) {
         $ui.SettingsTab.IsSelected = $true
         Set-Status 'SBS needs a free On Demand login. Fill it in here, press Save login, then Start again.'
         return
+    }
+    if ($youtube -and -not $script:noDeno -and -not (Confirm-Tools @('deno') { Start-Download })) {
+        if ($script:fetcher) { return }
+        $script:noDeno = $true                         # YouTube can sometimes manage without it
     }
     foreach ($r in $queueTable.Rows) {
         if ($r.Status -in 'Waiting', 'Failed', 'Stopped' -and -not $upcoming[$r.Link]) { $r.Status = 'Waiting'; $r.Pct = [int]$progress[$r.Link]; $r.Detail = '' }
@@ -1023,8 +1190,12 @@ function Complete-Refresh($code) {
 
 # ---------------------------------------------------------------- settings
 # Folders live in sbs_queue.txt as "sbstv = D:\...", the same as for the menu.
-$folderKeys = @(@('sbstv', 'SBS series', 'D:\video\sbs\tv'), @('sbsmovies', 'SBS films', 'D:\video\sbs\movies'), @('iview', 'iView', 'D:\video\iview'),
-                @('youtube', 'YouTube', 'D:\video\youtube'), @('abclisten', 'ABC Listen', 'D:\audio\abc listen'))
+# The defaults are the same as in download_sbs.ps1: D: if the PC has one, otherwise the user's own Videos and Music folders.
+$drive = New-Object IO.DriveInfo 'D'
+if ($drive.IsReady -and $drive.DriveType -ne 'CDRom') { $videoRoot = 'D:\video'; $audioRoot = 'D:\audio' }
+else { $videoRoot = [Environment]::GetFolderPath('MyVideos'); $audioRoot = [Environment]::GetFolderPath('MyMusic') }
+$folderKeys = @(@('sbstv', 'SBS series', "$videoRoot\sbs\tv"), @('sbsmovies', 'SBS films', "$videoRoot\sbs\movies"), @('iview', 'iView', "$videoRoot\iview"),
+                @('youtube', 'YouTube', "$videoRoot\youtube"), @('abclisten', 'ABC Listen', "$audioRoot\abc listen"))
 $folderBoxes = @{}
 foreach ($f in $folderKeys) {
     $row = $ui.FolderGrid.RowDefinitions.Count
@@ -1101,8 +1272,34 @@ function Add-FromBox {
     Add-Links $l
 }
 $ui.AddButton.Add_Click({ Add-FromBox })
-$ui.CancelButton.Add_Click({ Stop-Listing })
+$ui.CancelButton.Add_Click({ if ($script:expanding) { Stop-Listing } else { Stop-Fetch } })
 $ui.PasteButton.Add_Click({ Add-FromClipboard })
+$ui.UpdateYtButton.Add_Click({ Start-YtdlpUpdate })
+$ui.UpdateAppButton.Add_Click({ Start-Process 'https://github.com/phil2803/yt-dlp-sbsfix/releases/latest' })
+$ui.CheckButton.Add_Click({ Start-UpdateCheck -Asked })
+
+# ---------------------------------------------------------------- help
+foreach ($k in @(@('F1', 'This page'), @('F5', "Read What's new again"), @('Ctrl+V', 'Add the link you copied'), @('Ins or Space', 'Tick or untick the selected rows'),
+                 @('Shift+click', 'Select a range (Shift+arrows too)'), @('Del', 'Remove from the queue'), @('Esc', 'Cancel finding episodes, or getting the programs'), @('Alt', 'Show the letter for each button'))) {
+    $row = $ui.KeyGrid.RowDefinitions.Count
+    $ui.KeyGrid.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition))
+    for ($i = 0; $i -lt 2; $i++) {
+        $t = New-Object Windows.Controls.TextBlock; $t.Text = $k[$i]; $t.Margin = '0,0,0,3'; $t.TextWrapping = 'Wrap'
+        [Windows.Controls.Grid]::SetRow($t, $row); [Windows.Controls.Grid]::SetColumn($t, $i)
+        [void]$ui.KeyGrid.Children.Add($t)
+    }
+}
+$ui.GuideButton.Add_Click({ Start-Process 'https://github.com/phil2803/yt-dlp-sbsfix#readme' })
+$ui.ReportButton.Add_Click({ Start-Process 'https://github.com/phil2803/yt-dlp-sbsfix/issues/new' })
+# Versions only: nothing about the user, their folders or their login.
+$ui.CopyButton.Add_Click({
+    $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $app = Join-Path $scriptDir 'version.txt'
+    $text = @("SBS downloader $(if (Test-Path -LiteralPath $app) { [IO.File]::ReadAllText($app).Trim() } else { '(no version)' })"
+              "yt-dlp $(if ($script:here -and $script:here['yt-dlp']) { $script:here['yt-dlp'] } else { '(not known)' })"
+              "Windows build $($os.CurrentBuild).$($os.UBR), PowerShell $($PSVersionTable.PSVersion)") -join "`r`n"
+    try { [Windows.Clipboard]::SetText($text); Set-Status 'Copied. Paste it into your message.' } catch { Set-Status 'The clipboard is busy. Try again.' }
+})
 $ui.LinkBox.Add_KeyDown({ if ($_.Key -eq 'Return') { Add-FromBox; $_.Handled = $true } })
 
 $ui.FindBox.Add_TextChanged({ Update-NewFilter })
@@ -1278,7 +1475,9 @@ $window.Add_PreviewKeyDown({
     if ($_.Key -eq 'Insert' -and $grid -and -not $typing -and [Windows.Input.Keyboard]::Modifiers -eq [Windows.Input.ModifierKeys]::None) { Switch-Selected $grid $true; $_.Handled = $true }
     elseif ($_.Key -eq 'Delete' -and $ui.QueueTab.IsSelected -and -not $typing) { Remove-Chosen; $_.Handled = $true }
     elseif ($_.Key -eq 'F5') { Start-Refresh; $_.Handled = $true }
+    elseif ($_.Key -eq 'F1') { $ui.HelpTab.IsSelected = $true; $_.Handled = $true }
     elseif ($_.Key -eq 'Escape' -and $script:expanding) { Stop-Listing; $_.Handled = $true }
+    elseif ($_.Key -eq 'Escape' -and $script:fetcher) { Stop-Fetch; $_.Handled = $true }
     elseif ($_.Key -eq 'V' -and $ctrl -and -not $typing) { Add-FromClipboard; $_.Handled = $true }
 })
 $window.Add_PreviewDragOver({
@@ -1289,12 +1488,17 @@ $window.Add_PreviewDragOver({
 })
 $window.Add_PreviewDrop({ $_.Handled = $true; Add-Links @(Get-DroppedLinks $_.Data) })
 $window.Add_Activated({ Sync-Queue; Update-Upcoming })
+$window.Add_ContentRendered({
+    [void](Confirm-Tools @('yt-dlp', 'ffmpeg') $null)
+    if (-not $script:fetcher) { Start-UpdateCheck }
+})
 $window.Add_Closing({
     if ($script:download) {
         $a = [Windows.MessageBox]::Show($window, "A download is running. Stop it and close?`n`nIt carries on from the same place next time.", 'SBS downloader', 'YesNo', 'Question')
         if ($a -ne 'Yes') { $_.Cancel = $true; return }
     }
     $timer.Stop()
+    if ($script:fetcher -and -not $script:updating) { try { $script:fetcher.Proc.Kill() } catch { } }
     foreach ($c in @($children)) { Stop-Script $c }
     foreach ($f in $runFile, $pickFile) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue } }
 })
@@ -1303,19 +1507,43 @@ $window.Dispatcher.Add_UnhandledException({ Add-Log "Problem: $($_.Exception.Mes
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($admin) { $ui.AdminBar.Visibility = 'Visible' }
 # The desktop runs without administrator rights, so what it opens does too.
+# This window stays until the new one is on the screen, which can take a while
+# on a busy PC.
+$reopenAt = $null; $reopenLook = Get-Date
+# True once a window of this same script, started since the button was pressed, is up.
+function Test-Reopened {
+    foreach ($g in @(Get-Process -Name powershell -ErrorAction SilentlyContinue)) {
+        if ($g.Id -eq $PID -or $g.MainWindowTitle -ne $window.Title -or $g.StartTime -lt $script:reopenAt) { continue }
+        $c = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$($g.Id)" -ErrorAction SilentlyContinue).CommandLine
+        if ($c.IndexOf("$scriptDir\sbs_gui.ps1", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    }
+    return $false
+}
+function Watch-Reopen {
+    if (-not $script:reopenAt -or ((Get-Date) - $script:reopenLook).TotalSeconds -lt 1) { return }
+    $script:reopenLook = Get-Date
+    if (Test-Reopened) { $script:reopenAt = $null; $window.Close(); return }
+    if (((Get-Date) - $script:reopenAt).TotalMinutes -ge 5) {
+        $script:reopenAt = $null; $ui.AdminButton.IsEnabled = $true
+        Set-Status 'The new window did not open. Close this one and open sbs_gui.bat from File Explorer instead.'
+    }
+}
 $ui.AdminButton.Add_Click({
     if ($script:download) { Set-Status 'Press Stop first, then Reopen normally. The download carries on from the same place.'; return }
+    if ($script:fetcher) { Set-Status 'Still getting the programs. Reopen when they are ready.'; return }
+    $script:reopenAt = Get-Date
     $bat = Join-Path $scriptDir 'sbs_gui.bat'
     try {
         $desk = (New-Object -ComObject Shell.Application).Windows().FindWindowSW(0, 0, 8, [ref]0, 1)
         $desk.Document.Application.ShellExecute($bat, '', $scriptDir, 'open', 0)
     } catch { Start-Process explorer.exe "`"$bat`"" }
-    $window.Close()
+    $ui.AdminButton.IsEnabled = $false
+    Set-Status 'Reopening. This window closes when the new one is ready.'
 })
 
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(100)
-$timer.Add_Tick({ try { Receive-Children } catch { Add-Log "Problem: $_"; Set-Status "Problem: $_" } })
+$timer.Add_Tick({ try { Receive-Children; Watch-Reopen } catch { Add-Log "Problem: $_"; Set-Status "Problem: $_" } })
 
 # ---------------------------------------------------------------- start
 if (Test-Path -LiteralPath $namesFile) {

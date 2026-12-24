@@ -14,6 +14,8 @@ iview_dates.json
 __pycache__/
 sbs_login.xml
 sbs_gui_*.tmp
+get_tools_*.tmp/
+get_tools_latest.txt
 sbs_gui_names.txt
 sbs_gui_progress.txt
 sbs_gui_files.txt

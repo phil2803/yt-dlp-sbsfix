@@ -2,6 +2,25 @@
 rem menu.bat - one-key launcher for the SBS / iView / BBC downloader.
 setlocal
 cd /d "%~dp0"
+if not exist "download_sbs.ps1" (
+  echo.
+  echo    The other files are not here. If you opened this from inside the zip,
+  echo    unzip everything into a folder first, then open menu.bat from there.
+  echo.
+  pause
+  exit /b 1
+)
+
+rem Offer to fetch yt-dlp and ffmpeg if they are missing. "where" looks in this
+rem folder and on the PATH.
+set need=
+if not exist "yt-dlp.exe" set need=1
+where /q ffmpeg.exe || set need=1
+where /q ffprobe.exe || set need=1
+if defined need (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "get_tools.ps1"
+  if errorlevel 2 (echo.) else (echo. & pause)
+)
 
 :menu
 cls
@@ -20,9 +39,10 @@ echo    [4]  Edit  sbs_queue.txt   (AU sources)
 echo    [5]  Edit  bbc_queue.txt   (BBC, UK only)
 echo    [6]  View  downloaded.txt  (archive of finished items)
 echo.
+echo    [U]  Look for updates      (yt-dlp and this downloader)
 echo    [Q]  Quit
 echo.
-choice /c 123456LEQ /n /m "Choose: "
+choice /c 123456LEQU /n /m "Choose: "
 set c=%errorlevel%
 echo.
 
@@ -35,4 +55,5 @@ if %c%==6 start "" notepad "downloaded.txt"
 if %c%==7 (powershell -ExecutionPolicy Bypass -File "list_sbs.ps1" & echo. & pause)
 if %c%==8 start "" notepad "sbs_list.txt"
 if %c%==9 goto :eof
+if %c%==10 (powershell -NoProfile -ExecutionPolicy Bypass -File "get_tools.ps1" -Update & echo. & pause)
 goto menu

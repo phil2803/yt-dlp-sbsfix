@@ -1,5 +1,6 @@
 # --- Default base paths for auto-routing --------------------------------------
-# These are defaults. You can override any of them at the top of sbs_queue.txt:
+# These are defaults (on a PC with no D: drive, the Videos and Music folders are
+# used instead). You can override any of them at the top of sbs_queue.txt:
 #   sbstv     = d:\video\sbs\tv
 #   sbsmovies = d:\video\movies
 #   iview     = d:\video\iview
@@ -18,13 +19,17 @@ param([string]$Queue, [switch]$BbcRun, [switch]$NoPause)
 function Wait-Close { if (-not $NoPause) { Read-Host "Press Enter to close" } }
 if ($NoPause) { try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {} }
 
-$sbsTvBase     = "D:\video\sbs\tv"
-$sbsMovieBase  = "D:\video\sbs\movies"
-$iviewBase     = "D:\video\iview"
-$bbcBase       = "D:\video\bbc"
-$youtubeBase   = "D:\video\youtube"
-$abcListenBase = "D:\audio\abc listen"
-$defaultBase   = "D:\video\misc"
+# D: if the PC has one, otherwise the user's own Videos and Music folders.
+$drive = New-Object IO.DriveInfo 'D'
+if ($drive.IsReady -and $drive.DriveType -ne 'CDRom') { $videoRoot = 'D:\video'; $audioRoot = 'D:\audio' }
+else { $videoRoot = [Environment]::GetFolderPath('MyVideos'); $audioRoot = [Environment]::GetFolderPath('MyMusic') }
+$sbsTvBase     = "$videoRoot\sbs\tv"
+$sbsMovieBase  = "$videoRoot\sbs\movies"
+$iviewBase     = "$videoRoot\iview"
+$bbcBase       = "$videoRoot\bbc"
+$youtubeBase   = "$videoRoot\youtube"
+$abcListenBase = "$audioRoot\abc listen"
+$defaultBase   = "$videoRoot\misc"
 
 # --- SBS login (only needed for SBS On Demand; iView/BBC/YouTube need none) ----
 $sbsUser = "YOUR_SBS_EMAIL"
